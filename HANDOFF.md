@@ -31,7 +31,7 @@
 
 當時的設定是 4-bit、batch size 1（計算精度是 bf16，不是 fp32）。目前還不知道慢的主因是「每個 token 太慢」還是「答案太長」，分析過程見 WORKLOG。
 
-**下一步：** 先從 479091 的 `.err` 算出每題耗時的分布，把原因分析清楚，再決定要改什麼設定。[#10](https://github.com/darren2147483647/LLMtrain/issues/10) 暫停。
+**下一步：** 分析結果是約一半的題目寫滿 512 token，但還不知道模型為什麼寫那麼長（見 WORKLOG）。先跑 [#11](https://github.com/darren2147483647/LLMtrain/issues/11)：用 16 題、設定不改，看實際的答案，再決定要改什麼設定。
 
 **每個要在 Nano5 上跑的工作，都先開一支 GitHub 工單**，在工單上記錄 Job ID。
 
