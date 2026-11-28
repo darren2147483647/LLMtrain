@@ -11,6 +11,10 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# Modified by the LLMtrain project (2026-11-28): added Gemma4Template, used by the gemma4 and
+# gemma4n templates, so enable_thinking=False renders Gemma 4's official non-thinking format;
+# no `_nothink` warning for it. See THIRD_PARTY.md.
 
 import re
 from copy import deepcopy
@@ -589,6 +593,72 @@ class ReasoningTemplate(Template):
         return [(encoded_messages[i], encoded_messages[i + 1]) for i in range(0, len(encoded_messages), 2)]
 
 
+GEMMA4_THINK_TOKEN = "<|think|>"
+GEMMA4_THINKING_DEFAULT_SYSTEM = "You are a helpful assistant."
+
+
+@dataclass
+class Gemma4Template(ReasoningTemplate):
+    r"""Gemma 4, whose chat template switches thinking with <|think|> at the top of the system turn.
+
+    Modified by the LLMtrain project (2026-11-28). Upstream hard-coded <|think|> into the gemma4 /
+    gemma4n format_system, so enable_thinking=False still asked the model to think while closing
+    the thought with an empty <|channel>thought\n<channel|> block; E4B then wrote its reasoning as
+    plain text. Gemma 4's official chat template (google/gemma-4-E4B-it, chat_template.jinja)
+    instead, with thinking off: omits <|think|>, renders no system turn without a system message,
+    and adds nothing after "<|turn>model\n" (the model card: E2B / E4B emit no empty thought block).
+    That is what enable_thinking=False renders now; rendering with thinking on is unchanged.
+    """
+
+    @override
+    def encode_oneturn(
+        self,
+        tokenizer: "PreTrainedTokenizer",
+        messages: list[dict[str, str]],
+        system: Optional[str] = None,
+        tools: Optional[str] = None,
+    ) -> tuple[list[int], list[int]]:
+        if self.enable_thinking is not False:
+            return super().encode_oneturn(tokenizer, messages, system, tools)
+
+        return Template.encode_oneturn(self, tokenizer, self._without_thoughts(messages), system, tools)
+
+    @override
+    def encode_multiturn(
+        self,
+        tokenizer: "PreTrainedTokenizer",
+        messages: list[dict[str, str]],
+        system: Optional[str] = None,
+        tools: Optional[str] = None,
+        discarding_history_cot: bool = False,
+    ) -> list[tuple[list[int], list[int]]]:
+        if self.enable_thinking is not False:
+            return super().encode_multiturn(tokenizer, messages, system, tools, discarding_history_cot)
+
+        return Template.encode_multiturn(self, tokenizer, self._without_thoughts(messages), system, tools)
+
+    @override
+    def _encode(
+        self,
+        tokenizer: "PreTrainedTokenizer",
+        messages: list[dict[str, str]],
+        system: Optional[str],
+        tools: Optional[str],
+    ) -> list[list[int]]:
+        if self.enable_thinking is not False:  # as upstream: <|think|> glued to the (default) system text
+            system = GEMMA4_THINK_TOKEN + (system or self.default_system or GEMMA4_THINKING_DEFAULT_SYSTEM)
+
+        return super()._encode(tokenizer, messages, system, tools)
+
+    def _without_thoughts(self, messages: list[dict[str, str]]) -> list[dict[str, str]]:
+        messages = deepcopy(messages)
+        for message in messages:
+            if message["role"] == Role.ASSISTANT:
+                message["content"] = self.remove_thought(message["content"])
+
+        return messages
+
+
 @dataclass
 class Qwen38ReasoningTemplate(ReasoningTemplate):
     r"""Qwen3.8 template with reasoning-effort instructions and official system ordering."""
@@ -904,13 +974,14 @@ def get_template_and_fix_tokenizer(tokenizer: "PreTrainedTokenizer", data_args: 
         template.default_system = data_args.default_system
 
     if isinstance(template, ReasoningTemplate):
-        logger.warning_rank0(
-            "You are using reasoning template. "
-            "If the base model is NOT a reasoning model (i.e., it has a separate Instruct variant), "
-            "please add `_nothink` suffix to disable thinking. "
-            "For reasoning-only model families (e.g., Qwen3.6), the suffix is not needed. "
-            "e.g., qwen3_vl_nothink"
-        )
+        if not isinstance(template, Gemma4Template):  # LLMtrain: Gemma 4 honours enable_thinking itself
+            logger.warning_rank0(
+                "You are using reasoning template. "
+                "If the base model is NOT a reasoning model (i.e., it has a separate Instruct variant), "
+                "please add `_nothink` suffix to disable thinking. "
+                "For reasoning-only model families (e.g., Qwen3.6), the suffix is not needed. "
+                "e.g., qwen3_vl_nothink"
+            )
         template.enable_thinking = data_args.enable_thinking
         if isinstance(template, Qwen38ReasoningTemplate):
             template.reasoning_effort = data_args.reasoning_effort
@@ -1287,9 +1358,8 @@ register_template(
     name="gemma4",
     format_user=StringFormatter(slots=["<|turn>user\n{{content}}<turn|>\n<|turn>model\n"]),
     format_assistant=StringFormatter(slots=["{{content}}<turn|>\n"]),
-    format_system=StringFormatter(
-        slots=["<|turn>system\n<|think|>{{content}}<turn|>\n"]
-    ),  #  default thought signal contained
+    # Modified by the LLMtrain project: <|think|> is added by Gemma4Template only when thinking is on.
+    format_system=StringFormatter(slots=["<|turn>system\n{{content}}<turn|>\n"]),
     format_observation=StringFormatter(
         slots=["<|turn>tool\n{{content}}<turn|>\n<|turn>model\n"]
     ),  # seem not consistent with the chattemplate
@@ -1297,7 +1367,7 @@ register_template(
     format_function=FunctionFormatter(slots=["<|tool>{{content}}<tool|>"], tool_format="gemma4"),
     format_prefix=EmptyFormatter(slots=[{"bos_token"}]),
     stop_words=["<turn|>"],
-    default_system="You are a helpful assistant.",  # important for thinking
+    default_system="",  # Gemma4Template uses GEMMA4_THINKING_DEFAULT_SYSTEM when thinking is on
     thought_words=("<|channel>thought\n", "<channel|>"),
     replace_eos=True,
     mm_plugin=get_mm_plugin(
@@ -1305,7 +1375,7 @@ register_template(
         image_token="<|image|>",
         video_token="<|video|>",
     ),
-    template_class=ReasoningTemplate,
+    template_class=Gemma4Template,
 )
 
 
@@ -1313,15 +1383,14 @@ register_template(
     name="gemma4n",
     format_user=StringFormatter(slots=["<|turn>user\n{{content}}<turn|>\n<|turn>model\n"]),
     format_assistant=StringFormatter(slots=["{{content}}<turn|>\n"]),
-    format_system=StringFormatter(
-        slots=["<|turn>system\n<|think|>{{content}}<turn|>\n"]
-    ),  #  default thought signal contained
+    # Modified by the LLMtrain project: <|think|> is added by Gemma4Template only when thinking is on.
+    format_system=StringFormatter(slots=["<|turn>system\n{{content}}<turn|>\n"]),
     format_observation=StringFormatter(slots=["<|turn>tool\n{{content}}<turn|>\n<|turn>model\n"]),
     format_tools=ToolFormatter(tool_format="gemma4"),
     format_function=FunctionFormatter(slots=["<|tool>{{content}}<tool|>"], tool_format="gemma4"),
     format_prefix=EmptyFormatter(slots=[{"bos_token"}]),
     stop_words=["<turn|>"],
-    default_system="You are a helpful assistant.",  # important for thinking
+    default_system="",  # Gemma4Template uses GEMMA4_THINKING_DEFAULT_SYSTEM when thinking is on
     thought_words=("<|channel>thought\n", "<channel|>"),
     replace_eos=True,
     mm_plugin=get_mm_plugin(
@@ -1330,7 +1399,7 @@ register_template(
         video_token="<|video|>",
         audio_token="<|audio|>",
     ),
-    template_class=ReasoningTemplate,
+    template_class=Gemma4Template,
 )
 
 

@@ -15,6 +15,6 @@
 
 ## 修改紀錄
 
-| 檔案 | 修改內容 |
-|---|---|
-| （尚無） | |
+| 日期 | 檔案 | 修改內容 |
+|---|---|---|
+| 2026-11-28 | `data/template.py` | 新增 `Gemma4Template`，`gemma4` / `gemma4n` 改用它。`enable_thinking: false` 時改成 Gemma 4 官方的關閉思考格式：system 段不帶 `<|think|>`，沒有 system 時不輸出 system 段，回答前不加空的思考區塊。開啟思考時的輸出和上游完全相同。這兩個範本也不再印出「請加 `_nothink` 後綴」的 warning。測試：`tests/test_gemma4_template.py` |
