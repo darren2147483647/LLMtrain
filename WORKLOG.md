@@ -214,3 +214,50 @@ sbatch -J baseline_e4b -p normal -t 03:00:00 swork.sh python -m llmtrain.run pre
 - 評分新增 `mean_prediction_chars`（平均答案長度）。
 
 預測設定先不改，等原因確定了再改。
+
+## 2026-11-28：找到慢的根本原因：範本讓 E4B 開始思考
+
+**抽樣（工作 507183，16 題，設定不改，hgpn05）：**
+- 預測 16 題花了 6 分 47 秒，平均每題 25.4 秒；
+- 平均答案長度 1,056 字（參考答案約 40 字）。
+
+**答案的內容：** 16 題全部以英文的 `Here's a thinking process to arrive at the desired answer:` 開頭，寫 1,000～1,800 字的英文推理，最後才接上中文答案。其中 7 題寫到 512 token 的上限，連答案都沒寫出來。
+
+**原因：** LLaMA-Factory 的 `gemma4n` 範本和 Gemma 4 官方格式不一致。
+- **官方格式**（`google/gemma-4-E4B-it` 的 `chat_template.jinja` 和 model card）：關閉思考時，system 段沒有 `<|think|>`，回答的開頭只有 `<|turn>model\n`。model card 也說明，E2B 和 E4B 關閉思考時不會產生空的思考區塊。
+- **LLaMA-Factory 的 `gemma4n` 範本：** system 段固定帶 `<|think|>`，而 `enable_thinking: false` 只是在回答前加一個空的思考區塊 `<|channel>thought\n<channel|>`。模型收到「開啟思考」的訊號，思考區塊卻已經被關上，就把思考內容當成一般文字寫出來。
+
+**影響：**
+- 507183 的指標量到的是思考文字，不能當成基準；
+- 主訓練用的是同一個範本，要在訓練之前修正；
+- 冒煙測試用的是 LFM2.5-VL 和它自己的範本，不受影響。
+
+**驗證過的附帶結果：**
+- BLEU 和 ROUGE 和 LLaMA-Factory 的 `predict_results` 一致；
+- `semantic_similarity` 的 embedding 模型可以在 Nano5 上執行；
+- swork.sh 改成判斷 `CONDA_DEFAULT_ENV` 之後，可以正確啟用 llmtrain（507182 曾經因為用了 base 環境而失敗）。
+
+## 2026-11-28：LLaMA-Factory 改為內建，並修正 Gemma 4 的範本（#12）
+
+**決定：** 切斷和上游 LLaMA-Factory 的依賴，把程式碼複製進本 repo 自己維護。理由：
+- 上游 main（2026-11-28）仍然沒有修 Gemma 4 的思考問題；
+- 之前也有其他問題得等上游處理（LFM2-VL 不能產生答案、不支援 Gemma 4 12B）。
+
+**做法（三個 commit）：**
+1. `6617c6e`：原樣複製上游 commit `8bf4811` 的 `src/llamafactory/`，附上 Apache-2.0 授權和 THIRD_PARTY.md。233 個檔案逐一比對，內容和上游完全相同。順便修了 `.gitignore`：原本的 `data/` 沒有前導斜線，會連 `src/llamafactory/data/` 一起忽略。
+2. `c4d9132`：`pyproject.toml` 拿掉 git 依賴，改成列出 LLaMA-Factory 原本的核心套件，版本範圍不變，並提供 `llamafactory-cli` 指令。`run.py` 和設定檔都不用改。
+3. `61b9063`：新增 `Gemma4Template`。`enable_thinking: false` 時，輸出改成 Gemma 4 官方的關閉思考格式：
+   - system 段不帶 `<|think|>`；
+   - 沒有 system 時，不輸出 system 段；
+   - 回答前不加空的思考區塊。
+
+   開啟思考時的輸出和上游完全相同。
+
+**驗證：**
+- 本機 50 個測試通過。
+- 範本測試需要 torch，在本機會略過。不過我在本機用假的模組替掉需要 torch 的部分，暫時跑過一次：
+  - 我們的版本 10 項全部通過；
+  - 上游原版在 6 項「關閉思考」的測試失敗。
+
+  這證明測試確實抓得到這個問題。
+- 還要在 Nano5 上重裝後再驗證一次：跑全部測試，加上用同樣的 16 題重跑預測。

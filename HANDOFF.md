@@ -31,7 +31,14 @@
 
 當時的設定是 4-bit、batch size 1（計算精度是 bf16，不是 fp32）。目前還不知道慢的主因是「每個 token 太慢」還是「答案太長」，分析過程見 WORKLOG。
 
-**下一步：** 分析結果是約一半的題目寫滿 512 token，但還不知道模型為什麼寫那麼長（見 WORKLOG）。先跑 [#11](https://github.com/darren2147483647/LLMtrain/issues/11)：用 16 題、設定不改，看實際的答案，再決定要改什麼設定。
+**根本原因（#11）：** LLaMA-Factory 的 `gemma4n` 範本把 `<|think|>` 寫死在 system 段，所以就算設了 `enable_thinking: false`，E4B 還是會思考，每題用英文寫 1,000 字以上的推理。
+
+**已修正（#12）：** LLaMA-Factory 改為內建在 `src/llamafactory/`，不再依賴上游（見 THIRD_PARTY.md）。範本已經改成 Gemma 4 官方的關閉思考格式。
+
+**下一步：**
+1. 在工作站上依 RUNBOOK 步驟 1 的「從舊版升級」重裝；
+2. 跑驗證工作（工單另開），內容是全部測試，加上用同樣的 16 題重跑預測，確認提示詞沒有 `<|think|>`，而且答案直接是中文；
+3. 通過之後，才跑完整的 792 題基準評估。
 
 **每個要在 Nano5 上跑的工作，都先開一支 GitHub 工單**，在工單上記錄 Job ID。
 
@@ -78,6 +85,8 @@ sbatch swork.sh python -m llmtrain.run train configs/train_gemma4_e4b_qlora.yaml
 - **安裝套件：** 用 `~/.conda/envs/llmtrain/bin/python -m pip install ...`，只打 `pip` 曾經裝到別的環境。
 - **LFM2-VL 不能產生答案：** 錯誤是 `model_kwargs are not used by the model: ['image_rows', 'image_cols', 'image_sizes']`，原因是 LLaMA-Factory 支援不完整。冒煙模型只用來測試訓練。
 - **Gemma 4 12B 不能用：** 它的模型類型是 `gemma4_unified`，LLaMA-Factory 允許的 transformers 版本（最高 5.8.0）不支援。要升級模型時，改用同為 `gemma4` 類型的 26B-A4B 或 31B，只需要改設定檔。
+- **LLaMA-Factory 已經內建，由我們自己維護：** 上面 LFM2-VL 和 12B 的問題，現在都可以直接改 `src/llamafactory/` 來修。每個改動都要記在 THIRD_PARTY.md 的修改紀錄裡。
+- **換成 26B-A4B 或 31B 時要注意：** Gemma 4 的 model card 說明，除了 E2B 和 E4B 以外的模型，即使關閉思考，回答時也會先輸出一個空的思考區塊 `<|channel>thought\n<channel|>`。目前的範本是依照 E4B 的格式寫的（不加這個區塊）。換模型前，要先確認訓練的目標答案要不要包含這個區塊。
 - **tunnel 只用來編輯和短時間的測試：** 最長 2 小時，常常斷線。關掉介面不會停止計費，用完要 `scancel`。
 - **Slurm 的寄信通知目前收不到：** 還沒確認原因。查看工作狀態用 `sh scheck.sh`。
 - **`warmup_ratio is deprecated` 警告：** 不影響訓練，可以忽略。

@@ -36,7 +36,21 @@ pip install -e ".[test]"
 python -m pytest -q   # 應該全部通過
 ```
 
-`pip install -e .` 會依 `pyproject.toml` 安裝 LLaMA-Factory，版本固定在 commit `8bf4811`，另外還會裝 transformers 5.5–5.8、bitsandbytes，以及 LLaMA-Factory 預測時要求的 `jieba`、`nltk`、`rouge-chinese`。
+LLaMA-Factory 已經內建在 `src/llamafactory/`（從上游 commit `8bf4811` 複製後自己維護，見 [THIRD_PARTY.md](THIRD_PARTY.md)），所以不需要另外安裝。`pip install -e .` 會一起安裝 `llmtrain` 和 `llamafactory` 兩個套件，以及它們需要的套件：transformers 5.5–5.8、peft、trl、bitsandbytes，還有預測時需要的 `jieba`、`nltk`、`rouge-chinese`。`llamafactory-cli` 指令也由這一步提供。
+
+### 從舊版升級（2026-11-28 之前裝過的環境）
+
+舊版是從 GitHub 另外安裝上游的 LLaMA-Factory。升級時要先移除它，否則 Python 可能載入舊的那份，範本的修正就不會生效。安裝套件不需要 GPU，可以直接在登入節點執行：
+
+```bash
+cd ~/LLMtrain && git pull
+~/.conda/envs/llmtrain/bin/python -m pip uninstall -y llamafactory
+~/.conda/envs/llmtrain/bin/python -m pip install -e ".[test]"
+~/.conda/envs/llmtrain/bin/python -c "import llamafactory; print(llamafactory.__file__)"   # 必須是 ~/LLMtrain/src/llamafactory/__init__.py
+command -v llamafactory-cli                                                               # 必須是 ~/.conda/envs/llmtrain/bin/llamafactory-cli
+```
+
+套件的版本範圍和舊版相同，所以已經裝好的 torch、transformers 等不會被更動。測試要用 GPU 節點跑（範本測試會載入 torch），所以用 `sbatch swork.sh python -m pytest -q` 送出。
 
 裝套件時用 `python -m pip install ...`，確保裝進目前這個 Python 所屬的環境；直接打 `pip` 可能會用到別的環境的 pip。
 
