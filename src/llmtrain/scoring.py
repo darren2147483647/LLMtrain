@@ -1,19 +1,39 @@
 """Score model answers against the QA references.
 
-Pure functions over (prediction, metadata) pairs: no model or GPU needed.
+Each metric is reported on its own, never folded into a combined score, so a strength in one
+cannot hide a weakness in another:
+
+- char_f1: character overlap, order ignored; also penalises Simplified-Chinese answers.
+- bleu_4, rouge_1 / rouge_2 / rouge_l: n-gram overlap, which rewards word order. Computed as
+  LLaMA-Factory computes them (BLEU on characters, ROUGE on jieba words) but on a 0-1 scale
+  instead of its 0-100, so overall values can be checked against its predict_results.json.
+- semantic_similarity: cosine of sentence embeddings, the only metric that credits paraphrases.
+  It barely notices a wrong number or a negation, so read it next to the others.
+- answer_short_recall, refusal_rate_unanswerable, false_refusal_rate_answerable.
+
+The embedding model is passed in as `embed` (llmtrain.semantic loads the real one); without it
+semantic_similarity is None and nothing here needs a GPU.
 
 Usage:
 
     python -m llmtrain.scoring --predictions <run>/generated_predictions.jsonl
-        --meta data/mmqa/mmqa_test.meta.jsonl --out <run>/metrics.json
+        --meta data/mmqa/mmqa_test.meta.jsonl --out <run>/metrics.json [--no-semantic]
 """
 
 import argparse
 import json
+import logging
+import math
 import re
 import unicodedata
 from collections import Counter
 from pathlib import Path
+from typing import Callable, Sequence
+
+# Maps a batch of texts to one embedding vector each.
+Embedder = Callable[[Sequence[str]], Sequence[Sequence[float]]]
+
+NGRAM_METRICS = ("bleu_4", "rouge_1", "rouge_2", "rouge_l")
 
 # If more than this share of labels disagree with the metadata answers, the two files are
 # assumed to be in different orders rather than merely truncated or re-tokenised.
@@ -67,41 +87,95 @@ def is_refusal(prediction: str) -> bool:
     return bool(REFUSAL_OPENING.search(prediction))
 
 
+def ngram_scores(prediction: str, reference: str) -> dict:
+    """BLEU-4 and ROUGE-1/2/L F as LLaMA-Factory's ComputeSimilarity computes them, on 0-1."""
+    import jieba
+    from nltk.translate.bleu_score import SmoothingFunction, sentence_bleu
+    from rouge_chinese import Rouge
+
+    jieba.setLogLevel(logging.WARNING)
+    hypothesis, ref_words = list(jieba.cut(prediction)), list(jieba.cut(reference))
+    if not " ".join(hypothesis).split() or not " ".join(ref_words).split():
+        rouge = {"rouge-1": 0.0, "rouge-2": 0.0, "rouge-l": 0.0}
+    else:
+        try:
+            scores = Rouge().get_scores(" ".join(hypothesis), " ".join(ref_words))[0]
+            rouge = {k: v["f"] for k, v in scores.items()}
+        except ValueError:  # rouge-chinese rejects text that is only punctuation
+            rouge = {"rouge-1": 0.0, "rouge-2": 0.0, "rouge-l": 0.0}
+    bleu = sentence_bleu([list(reference)], list(prediction), smoothing_function=SmoothingFunction().method3) if prediction else 0.0
+    return {"bleu_4": bleu, "rouge_1": rouge["rouge-1"], "rouge_2": rouge["rouge-2"], "rouge_l": rouge["rouge-l"]}
+
+
+def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    norm = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
+    return sum(x * y for x, y in zip(a, b)) / norm if norm else 0.0
+
+
 def _mean(values: list) -> float | None:
     return sum(values) / len(values) if values else None
 
 
-def score(samples: list[dict]) -> dict:
+def row_scores(samples: list[dict], embed: Embedder | None = None) -> list[dict]:
+    """Every metric for every sample; None where a metric does not apply to that row."""
+    rows = []
+    for s in samples:
+        prediction, meta = s["prediction"], s["meta"]
+        rows.append({
+            "char_f1": char_f1(prediction, meta["answer"]),
+            **ngram_scores(prediction, meta["answer"]),
+            "semantic_similarity": None,
+            "answer_short_recall": (
+                answer_short_recall(prediction, meta["answer_short"]) if _normalize(meta["answer_short"]) else None
+            ),
+            "refusal": is_refusal(prediction),
+            "prediction_chars": len(_normalize(prediction)),
+        })
+    if embed is not None and samples:
+        vectors = embed([s["prediction"] for s in samples] + [s["meta"]["answer"] for s in samples])
+        for i, row in enumerate(rows):
+            row["semantic_similarity"] = _cosine(vectors[i], vectors[len(samples) + i])
+    return rows
+
+
+def score(samples: list[dict], embed: Embedder | None = None) -> dict:
     """samples: [{"prediction": str, "meta": <line of a .meta.jsonl file>}]
 
     Returns metrics overall, per group (A / B / AB) and per qtype.
     """
+    return _aggregate(samples, row_scores(samples, embed))
+
+
+def _aggregate(samples: list[dict], rows: list[dict]) -> dict:
+    pairs = list(zip(samples, rows))
     return {
-        "overall": _metrics(samples),
-        "by_group": _metrics_by(samples, "group"),
-        "by_qtype": _metrics_by(samples, "qtype"),
+        "overall": _metrics(pairs),
+        "by_group": _metrics_by(pairs, "group"),
+        "by_qtype": _metrics_by(pairs, "qtype"),
     }
 
 
-def _metrics_by(samples: list[dict], key: str) -> dict:
+def _metrics_by(pairs: list[tuple], key: str) -> dict:
     buckets = {}
-    for s in samples:
-        buckets.setdefault(s["meta"][key], []).append(s)
+    for sample, row in pairs:
+        buckets.setdefault(sample["meta"][key], []).append((sample, row))
     return {value: _metrics(bucket) for value, bucket in sorted(buckets.items())}
 
 
-def _metrics(samples: list[dict]) -> dict:
-    with_short = [s for s in samples if _normalize(s["meta"]["answer_short"])]
-    unanswerable = [s for s in samples if s["meta"]["qtype"] == "unanswerable"]
-    answerable = [s for s in samples if s["meta"]["qtype"] != "unanswerable"]
+def _metrics(pairs: list[tuple]) -> dict:
+    rows = [row for _, row in pairs]
+    unanswerable = [row for sample, row in pairs if sample["meta"]["qtype"] == "unanswerable"]
+    answerable = [row for sample, row in pairs if sample["meta"]["qtype"] != "unanswerable"]
+    present = lambda name: [r[name] for r in rows if r[name] is not None]  # noqa: E731
     return {
-        "n": len(samples),
-        "char_f1": _mean([char_f1(s["prediction"], s["meta"]["answer"]) for s in samples]),
-        "answer_short_recall": _mean(
-            [answer_short_recall(s["prediction"], s["meta"]["answer_short"]) for s in with_short]
-        ),
-        "refusal_rate_unanswerable": _mean([is_refusal(s["prediction"]) for s in unanswerable]),
-        "false_refusal_rate_answerable": _mean([is_refusal(s["prediction"]) for s in answerable]),
+        "n": len(rows),
+        "char_f1": _mean(present("char_f1")),
+        **{name: _mean(present(name)) for name in NGRAM_METRICS},
+        "semantic_similarity": _mean(present("semantic_similarity")),
+        "answer_short_recall": _mean(present("answer_short_recall")),
+        "refusal_rate_unanswerable": _mean([r["refusal"] for r in unanswerable]),
+        "false_refusal_rate_answerable": _mean([r["refusal"] for r in answerable]),
+        "mean_prediction_chars": _mean(present("prediction_chars")),
     }
 
 
@@ -117,18 +191,37 @@ def _label_matches(label: str, answer: str) -> bool:
     return bool(label) and answer.startswith(label)
 
 
-def evaluate_files(predictions_path: Path, meta_path: Path, out_path: Path) -> dict:
+ROW_SCORES_FILE = "row_scores.jsonl"
+
+
+def evaluate_files(
+    predictions_path: Path, meta_path: Path, out_path: Path, *, embed: Embedder | None = None, limit: int | None = None
+) -> dict:
     """Score LLaMA-Factory's generated_predictions.jsonl against a .meta.jsonl and write the
-    metrics as JSON. Line i of the predictions must belong to line i of the metadata."""
+    metrics as JSON, plus every row's scores to row_scores.jsonl next to it (for finding, say,
+    answers with high semantic similarity but low char_f1). Line i of the predictions must
+    belong to line i of the metadata. limit: the run's max_samples, if any — LLaMA-Factory
+    then predicted only the first `limit` rows, so only those metadata rows are compared."""
     predictions, metas = _read_jsonl(predictions_path), _read_jsonl(meta_path)
+    if limit is not None:
+        metas = metas[:limit]
     if len(predictions) != len(metas):
         raise ValueError(f"{len(predictions)} predictions but {len(metas)} metadata rows")
     mismatches = sum(not _label_matches(p["label"], m["answer"]) for p, m in zip(predictions, metas))
     if metas and mismatches / len(metas) > MAX_LABEL_MISMATCH:
         raise ValueError(f"predictions and metadata do not line up: {mismatches}/{len(metas)} labels differ")
-    result = score([{"prediction": p["predict"], "meta": m} for p, m in zip(predictions, metas)])
+    samples = [{"prediction": p["predict"], "meta": m} for p, m in zip(predictions, metas)]
+    rows = row_scores(samples, embed)
+    result = _aggregate(samples, rows)
     result["alignment"] = {"label_mismatches": mismatches}
-    Path(out_path).write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    out_path = Path(out_path)
+    out_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    with open(out_path.with_name(ROW_SCORES_FILE), "w", encoding="utf-8") as f:
+        for i, (sample, row) in enumerate(zip(samples, rows)):
+            meta = sample["meta"]
+            line = {"line": i, "group": meta["group"], "qtype": meta["qtype"], **row,
+                    "prediction": sample["prediction"], "answer": meta["answer"]}
+            f.write(json.dumps(line, ensure_ascii=False) + "\n")
     return result
 
 
@@ -137,8 +230,15 @@ def main(argv=None) -> None:
     parser.add_argument("--predictions", type=Path, required=True)
     parser.add_argument("--meta", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--no-semantic", action="store_true",
+                        help="skip semantic_similarity (it loads an embedding model, best on a GPU node)")
+    parser.add_argument("--limit", type=int, help="the prediction run's max_samples, if it set one")
     args = parser.parse_args(argv)
-    result = evaluate_files(args.predictions, args.meta, args.out)
+    embed = None
+    if not args.no_semantic:
+        from llmtrain.semantic import load_embedder
+        embed = load_embedder()
+    result = evaluate_files(args.predictions, args.meta, args.out, embed=embed, limit=args.limit)
     for name, metrics in [("overall", result["overall"]), *result["by_group"].items()]:
         print(f"{name}: " + ", ".join(f"{k}={v:.3f}" if isinstance(v, float) else f"{k}={v}" for k, v in metrics.items()))
     print(f"label mismatches: {result['alignment']['label_mismatches']} (see {args.out} for per-qtype metrics)")

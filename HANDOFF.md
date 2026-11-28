@@ -1,6 +1,6 @@
 # 交接：繁中多模態問答 QLoRA 訓練
 
-最後更新：2026-11-18。完整經過見 [WORKLOG.md](WORKLOG.md)，操作步驟見 [RUNBOOK.md](RUNBOOK.md)。
+最後更新：2026-11-28。完整經過見 [WORKLOG.md](WORKLOG.md)，操作步驟見 [RUNBOOK.md](RUNBOOK.md)。
 
 ## 現在的狀態
 
@@ -27,12 +27,15 @@
 
 ## 下一個工作：基準評估（進行中）
 
-**2026-11-18 14:40 已經送出，工作編號是 479091**（`logs/swork_479091.log`）。之後要重跑時：
+**第一次嘗試（479091）超時。** 3 小時只跑了 474/792 題，平均每題 22.7 秒，而且 LLaMA-Factory 要等全部跑完才寫出預測，所以沒有留下任何結果。
 
-```bash
-cd ~/LLMtrain && git pull && mkdir -p logs
-sbatch swork.sh python -m llmtrain.run predict configs/predict_gemma4_e4b.yaml --data data/mmqa
-```
+當時的設定是 4-bit、batch size 1（計算精度是 bf16，不是 fp32）。目前還不知道慢的主因是「每個 token 太慢」還是「答案太長」，分析過程見 WORKLOG。
+
+**下一步：** 先從 479091 的 `.err` 算出每題耗時的分布，把原因分析清楚，再決定要改什麼設定。[#10](https://github.com/darren2147483647/LLMtrain/issues/10) 暫停。
+
+**每個要在 Nano5 上跑的工作，都先開一支 GitHub 工單**，在工單上記錄 Job ID。
+
+**評分指標在 2026-11-28 擴充了：** 新增 BLEU-4、ROUGE-1/2/L、`semantic_similarity` 和 `mean_prediction_chars`，另外會寫出 `row_scores.jsonl`（見 RUNBOOK 步驟 6）。
 
 **成功的條件：**
 - `tail -n 5 logs/swork_<工作編號>.log` 印出 `scored 792 predictions ...`；

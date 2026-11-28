@@ -9,7 +9,8 @@ train   creates runs/<model>-<YYYYmmdd-HHMMSS>/ and saves next to the checkpoint
         the command. --resume RUN_DIR re-runs into that folder; LLaMA-Factory then continues
         from its latest checkpoint.
 predict creates runs/predict-<training run | model-base>-<timestamp>/, writes
-        generated_predictions.jsonl and scores it into metrics.json (llmtrain.scoring).
+        generated_predictions.jsonl and scores it into metrics.json and row_scores.jsonl
+        (llmtrain.scoring). --no-semantic skips the embedding model.
 export  merges the adapter into the bf16 base model (default: <RUN_DIR>/merged).
 
 Extra key=value arguments are passed to llamafactory-cli and override the config file.
@@ -33,6 +34,12 @@ def _config_value(config: Path, key: str) -> str | None:
     """A top-level scalar from a LLaMA-Factory YAML file (no YAML parser needed for these keys)."""
     match = re.search(rf"^{re.escape(key)}:\s*([^\s#]+)", config.read_text(encoding="utf-8"), re.MULTILINE)
     return match.group(1) if match else None
+
+
+def _setting(key: str, config: Path, extra: list[str]) -> str | None:
+    """A key=value override from the command line, else the config file's value."""
+    override = next((a.split("=", 1)[1] for a in extra if a.startswith(f"{key}=")), None)
+    return override or _config_value(config, key)
 
 
 def _model_tag(config: Path) -> str:
@@ -77,7 +84,7 @@ def train(config: Path, data: Path, resume: Path | None, extra: list[str]) -> Pa
     return run_dir
 
 
-def predict(config: Path, data: Path, adapter: Path | None, extra: list[str]) -> Path:
+def predict(config: Path, data: Path, adapter: Path | None, extra: list[str], no_semantic: bool = False) -> Path:
     # predict-<training run>-<time> for an adapter, predict-<model>-base-<time> for the base model
     source = adapter.name if adapter else f"{_model_tag(config)}-base"
     out_dir = RUNS_DIR / f"predict-{source}-{_timestamp()}"
@@ -87,16 +94,31 @@ def predict(config: Path, data: Path, adapter: Path | None, extra: list[str]) ->
         overrides["adapter_name_or_path"] = adapter
     _llamafactory("train", config, overrides, extra, out_dir)  # do_predict runs through `train`
 
-    eval_dataset = next((a.split("=", 1)[1] for a in extra if a.startswith("eval_dataset=")), None)
-    eval_dataset = eval_dataset or _config_value(config, "eval_dataset") or "mmqa_test"
+    eval_dataset = _setting("eval_dataset", config, extra) or "mmqa_test"
+    max_samples = _setting("max_samples", config, extra)
     meta = data / f"{eval_dataset}.meta.jsonl"
-    result = evaluate_files(out_dir / "generated_predictions.jsonl", meta, out_dir / "metrics.json")
+    embed = None if no_semantic else _try_load_embedder()
+    result = evaluate_files(
+        out_dir / "generated_predictions.jsonl", meta, out_dir / "metrics.json",
+        embed=embed, limit=int(max_samples) if max_samples else None,
+    )
     overall = result["overall"]
     print(f"scored {overall['n']} predictions against {meta}: " + ", ".join(
         f"{k}={v:.3f}" for k, v in overall.items() if isinstance(v, float)
     ))
     print(f"prediction folder: {out_dir}")
     return out_dir
+
+
+def _try_load_embedder():
+    # The predictions are already paid for in GPU time; a failed embedding-model download should
+    # cost only semantic_similarity (re-score later with python -m llmtrain.scoring), not the run.
+    try:
+        from llmtrain.semantic import load_embedder
+        return load_embedder()
+    except Exception as e:  # noqa: BLE001
+        print(f"warning: semantic_similarity skipped, embedding model failed to load: {e!r}", flush=True)
+        return None
 
 
 def export(config: Path, adapter: Path, out: Path | None, extra: list[str]) -> Path:
@@ -119,6 +141,7 @@ def main(argv=None) -> None:
             p.add_argument("--resume", type=Path, help="existing run folder to continue")
         if name == "predict":
             p.add_argument("--adapter", type=Path, help="run folder whose final adapter to load")
+            p.add_argument("--no-semantic", action="store_true", help="skip the embedding-based semantic_similarity")
         if name == "export":
             p.add_argument("--adapter", type=Path, required=True)
             p.add_argument("--out", type=Path)
@@ -130,7 +153,7 @@ def main(argv=None) -> None:
     if args.command == "train":
         train(args.config, args.data, args.resume, extra)
     elif args.command == "predict":
-        predict(args.config, args.data, args.adapter, extra)
+        predict(args.config, args.data, args.adapter, extra, args.no_semantic)
     else:
         export(args.config, args.adapter, args.out, extra)
 

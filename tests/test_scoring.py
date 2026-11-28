@@ -84,6 +84,57 @@ def test_metrics_are_broken_down_by_group_and_qtype():
     assert result["overall"]["n"] == 3
 
 
+def test_bleu_and_rouge_reward_word_order_that_char_f1_ignores():
+    same, shuffled = score([sample("是貝爾發明的。")])["overall"], score([sample("發明的是貝爾。")])["overall"]
+
+    assert shuffled["char_f1"] == pytest.approx(1.0)  # same characters, so F1 cannot tell
+    for metric in ("bleu_4", "rouge_1", "rouge_2", "rouge_l"):
+        assert same[metric] == pytest.approx(1.0)
+    assert shuffled["bleu_4"] < 0.9 and shuffled["rouge_2"] < 0.9 and shuffled["rouge_l"] < 0.9
+
+
+def test_bleu_and_rouge_keep_traditional_characters():
+    text = "提供的資料沒有提到柯氏豬籠草的花色。"
+    overall = score([sample(text, answer=text)])["overall"]
+    assert overall["rouge_1"] == pytest.approx(1.0) and overall["bleu_4"] == pytest.approx(1.0)
+
+
+def test_bleu_and_rouge_score_an_empty_or_punctuation_only_prediction_near_zero():
+    empty, stop = score([sample("")])["overall"], score([sample("。")])["overall"]
+    assert empty["bleu_4"] == 0.0 and empty["rouge_1"] == 0.0 and empty["rouge_l"] == 0.0
+    # As in LLaMA-Factory, punctuation counts: the matching 「。」 earns BLEU a smoothed sliver and
+    # is one of ROUGE's five reference words (jieba: 是 / 貝爾 / 發明 / 的 / 。): R 1/5, P 1 -> F 1/3.
+    assert stop["bleu_4"] < 0.01 and 0.0 < stop["rouge_1"] < 0.5 and stop["rouge_2"] == 0.0
+
+
+class FakeEmbedder:
+    """Maps each known text to a fixed vector and records how it was called."""
+
+    def __init__(self, vectors):
+        self.vectors, self.calls = vectors, []
+
+    def __call__(self, texts):
+        self.calls.append(list(texts))
+        return [self.vectors[t] for t in texts]
+
+
+def test_semantic_similarity_is_the_mean_cosine_of_prediction_and_reference_embeddings():
+    embed = FakeEmbedder({
+        "是貝爾發明的。": [1.0, 0.0],
+        "發明者為貝爾。": [3.0, 4.0],  # cosine with the reference: 3/5
+        "不知道": [0.0, 2.0],  # orthogonal: 0
+    })
+    result = score([sample("發明者為貝爾。"), sample("不知道", group="B")], embed=embed)
+
+    assert result["overall"]["semantic_similarity"] == pytest.approx(0.3)
+    assert result["by_group"]["A"]["semantic_similarity"] == pytest.approx(0.6)
+    assert len(embed.calls) == 1  # one batched call for all predictions and references
+
+
+def test_semantic_similarity_is_none_without_an_embedder():
+    assert score([sample("是貝爾。")])["overall"]["semantic_similarity"] is None
+
+
 def write_jsonl(path, rows):
     path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
 
@@ -109,6 +160,38 @@ def test_evaluate_files_scores_llamafactory_predictions_against_meta(tmp_path):
     assert result["overall"]["char_f1"] == pytest.approx(1.0)
     assert result["overall"]["refusal_rate_unanswerable"] == 1.0
     assert result["alignment"] == {"label_mismatches": 0}
+
+
+def test_evaluate_files_writes_every_metric_per_row_for_inspection(tmp_path):
+    write_jsonl(tmp_path / "pred.jsonl", [
+        {"prompt": "", "predict": "答案是短。", "label": "答案是短。"},
+        {"prompt": "", "predict": "不知道", "label": "答案是長。"},
+    ])
+    write_jsonl(tmp_path / "meta.jsonl", [meta_line("答案是短。"), meta_line("答案是長。", group="B")])
+    embed = FakeEmbedder({"答案是短。": [1.0, 0.0], "不知道": [0.0, 1.0], "答案是長。": [1.0, 0.0]})
+
+    evaluate_files(tmp_path / "pred.jsonl", tmp_path / "meta.jsonl", tmp_path / "metrics.json", embed=embed)
+
+    rows = [json.loads(line) for line in (tmp_path / "row_scores.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [r["line"] for r in rows] == [0, 1]
+    assert rows[1]["group"] == "B" and rows[1]["prediction"] == "不知道" and rows[1]["answer"] == "答案是長。"
+    assert rows[0]["char_f1"] == pytest.approx(1.0) and rows[0]["semantic_similarity"] == pytest.approx(1.0)
+    assert rows[1]["semantic_similarity"] == pytest.approx(0.0)
+    assert {"bleu_4", "rouge_1", "rouge_2", "rouge_l", "answer_short_recall", "refusal"} <= set(rows[0])
+
+
+def test_mean_prediction_chars_shows_how_long_the_answers_are():
+    overall = score([sample("是貝爾。"), sample("是貝爾發明的電話。")])["overall"]
+    assert overall["mean_prediction_chars"] == pytest.approx((3 + 8) / 2)  # punctuation not counted
+
+
+def test_evaluate_files_with_a_limit_scores_against_the_first_metadata_rows(tmp_path):
+    # max_samples=N makes LLaMA-Factory predict only the first N test rows.
+    write_jsonl(tmp_path / "pred.jsonl", [{"prompt": "", "predict": "a", "label": "a"}])
+    write_jsonl(tmp_path / "meta.jsonl", [meta_line("a"), meta_line("b")])
+
+    result = evaluate_files(tmp_path / "pred.jsonl", tmp_path / "meta.jsonl", tmp_path / "metrics.json", limit=1)
+    assert result["overall"]["n"] == 1 and result["alignment"] == {"label_mismatches": 0}
 
 
 def test_evaluate_files_rejects_a_different_row_count(tmp_path):

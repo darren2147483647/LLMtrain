@@ -81,15 +81,17 @@ python -m llmtrain.run train configs/smoke_lfm25vl_qlora.yaml --data data/mmqa
 
 **冒煙模型只用來測試訓練，不能用來測試預測。** 這個 LLaMA-Factory 版本在 LFM2-VL 產生答案時，會把 `image_rows` / `image_cols` / `image_sizes` 傳給 `generate()`，transformers 會以 `The following model_kwargs are not used by the model` 報錯。預測和評分流程在步驟 4 用 Gemma 4 E4B 驗證。
 
-## 4. 基準：未微調的 Gemma 4 E4B（約 30–90 分鐘）
+## 4. 基準：未微調的 Gemma 4 E4B（目前的設定約 5 小時，原因分析中）
 
 ```bash
 python -m llmtrain.run predict configs/predict_gemma4_e4b.yaml --data data/mmqa
 ```
 
+**先做快速測試：** 在指令後面加上 `max_samples=48`，只評測試集的前 48 題。資料已經打亂，所以組別是混合的。用這次的實際速度，估計跑完 792 題需要多久，再決定 `swork.sh` 的時間上限。LLaMA-Factory 要等全部跑完才寫出預測，如果中途因為時間到而被取消，會什麼都沒留下。
+
 在 Nano5 上用 `sbatch` 送出，partition 用 `normal`、時間設 3 小時。第一次執行會先下載 Gemma 4 E4B（約 16 GB）。
 
-完成時會印出 `scored 792 predictions ...` 和各項指標。輸出在 `runs/predict-gemma-4-E4B-it-base-<日期時間>/metrics.json`，這就是之後要比較的基準。這一步同時驗證了預測檔和參考資料的對齊（`metrics.json` 的 `alignment.label_mismatches` 應該接近 0）。
+完成時會印出 `scored 792 predictions ...` 和各項指標（指標的意義見步驟 6）。輸出在 `runs/predict-gemma-4-E4B-it-base-<日期時間>/metrics.json`，這就是之後要比較的基準。這一步同時驗證了預測檔和參考資料的對齊（`metrics.json` 的 `alignment.label_mismatches` 應該接近 0）。
 
 失敗時，log 最後幾行只是 `run.py` 回報「LLaMA-Factory 失敗了」，真正的原因在前面：
 
@@ -123,14 +125,32 @@ python -m llmtrain.run predict configs/predict_gemma4_e4b.yaml --data data/mmqa 
 
 把產生的 `metrics.json` 和步驟 4 的基準比較。
 
+每個指標各自報告，不合併成一個總分，避免某一項很好而掩蓋了另一項很差。所有指標都在 0～1 之間。
+
 | 指標 | 意義 | 期望 |
 |---|---|---|
-| `char_f1` | 預測與參考答案的字元級 F1 | 高於基準 |
+| `char_f1` | 預測與參考答案的字元級 F1，不管順序；回答成簡體字也會被扣分 | 高於基準 |
+| `bleu_4` | 以字元計算的 BLEU-4，考慮順序 | 高於基準 |
+| `rouge_1` / `rouge_2` / `rouge_l` | 以 jieba 斷詞計算的 ROUGE F 值；`rouge_l` 看最長的共同子序列 | 高於基準 |
+| `semantic_similarity` | 預測和參考答案的 embedding cosine（`intfloat/multilingual-e5-large`）；唯一能認出同義改寫的指標，但對數字錯誤或否定不敏感。數值集中在約 0.7～1.0，只適合拿來比較 | 高於基準 |
 | `answer_short_recall` | 參考要點（`answer_short`）的字元有多少出現在預測中 | 高於基準 |
 | `refusal_rate_unanswerable` | 無法回答題中，模型拒答的比例 | 越高越好 |
 | `false_refusal_rate_answerable` | 可回答題中，模型誤拒答的比例 | 越低越好 |
 
+BLEU 和 ROUGE 的算法和 LLaMA-Factory 相同，所以 `overall` 的數字應該和 run 資料夾裡的 `predict_results.json` 一致。不同的是，`predict_results.json` 用 0～100 表示，而且沒有拆組別。
+
 `metrics.json` 裡還有依組別（`by_group`：A / B / AB）和題型（`by_qtype`）拆開的指標。`alignment.label_mismatches` 應該接近 0；如果數字很大，代表預測和參考資料沒有對上。
+
+`row_scores.jsonl` 列出每一題的所有指標，以及預測和參考答案。可以用來找出指標互相矛盾的題目，例如 `semantic_similarity` 很高但 `char_f1` 很低的答案，通常是換句話說或簡體字。
+
+**semantic_similarity 的模型：** 第一次執行會下載約 2.2 GB。下載或載入失敗時，預測工作不會失敗，只是少了這一項，並印出 `warning: semantic_similarity skipped`。不需要這一項時，在指令後面加上 `--no-semantic`。
+
+**重新評分：** 舊的預測（例如在加入這些指標之前跑的），或者想補上 `semantic_similarity` 時，不需要重跑預測，只要重新評分。這一步會用到 embedding 模型，所以也要用 `sbatch` 送出：
+
+```bash
+sbatch swork.sh python -m llmtrain.scoring --predictions runs/<預測資料夾>/generated_predictions.jsonl \
+    --meta data/mmqa/mmqa_test.meta.jsonl --out runs/<預測資料夾>/metrics.json
+```
 
 ## 7. 匯出完整模型
 
