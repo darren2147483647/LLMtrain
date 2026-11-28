@@ -13,3 +13,5 @@ prepare_data.sh
 swork.sh
 /logs/
 *.log
+*.egg-info/
+/build/
