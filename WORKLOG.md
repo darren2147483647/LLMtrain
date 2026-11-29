@@ -311,3 +311,19 @@ sbatch -J baseline_e4b -p normal -t 03:00:00 swork.sh python -m llmtrain.run pre
 - **AB 組最弱：** 重疊指標和 `answer_short_recall`（0.722）都最低，誤拒答 14.8%，是 A 組的兩倍。要看個別題目才能判斷，是答案在圖片裡而模型沒看出來，還是內文太長、模型找不到答案。
 - **無法回答題幾乎都正確拒答**（150/152），所以微調的重點應該放在可回答題的誤拒答（58 題）和答案的寫法。
 - **`semantic_similarity` 區分不出差異：** 三組都在 0.92～0.95，即使是最弱的 AB 組也有 0.920。
+
+## 2026-11-29：預測檔帶 id，評分改用 id 對題（#15）
+
+**起因：** LLaMA-Factory 的 `generated_predictions.jsonl` 沒有題號，評分只能用行號接到 `.meta.jsonl`，再用 `label` 間接檢查。舊的程式在少題時會因為行數不符而報錯，所以不會悄悄算錯；這次的改動不是修正確性，而是讓出錯時能指出是哪一題，並且不再依賴「輸出順序等於資料順序」。
+
+**做法（`db483d8`）：**
+- `prepare.py` 給每筆資料和 meta 相同的 id（`test-00042`），並在 `dataset_info.json` 註冊；
+- 內建的 LLaMA-Factory 把 id 帶到預測檔（改了 5 個檔案，記在 THIRD_PARTY.md）；
+- `scoring.py` 用 id 對題，有缺題、多題或重複時報錯並列出 id，拿掉 `label_mismatches`。
+
+**Nano5 驗證（工作 508094，hgpn19）：** 全部通過。
+- 用 `manifest.json` 記錄的版本 `2444b4d` 重新產生資料：筆數和之前相同（test 792 筆），圖片 0 失敗、沒有重新下載；
+- 62 個測試通過，沒有 skipped；
+- 預測檔每行都有 id，第一行是 `test-00000`；
+- 新的測試集去掉 id 之後和舊的完全相同，所以 507342 的基準仍然有效。舊的 `row_scores.jsonl` 第 i 行（`line: i`）就是 `test-{i:05d}`；
+- 16 題的分數和 507239 完全相同（char_f1 0.525、false_refusal 0.133），再次確認順序和模型輸出都沒變。
