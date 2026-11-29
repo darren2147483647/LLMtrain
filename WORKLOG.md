@@ -363,3 +363,24 @@ sbatch -J baseline_e4b -p normal -t 03:00:00 swork.sh python -m llmtrain.run pre
 - `sacct` 顯示 Slurm **有分配** GPU：`FAILED`、hgpn05、`billing=4,cpu=4,gres/gpu=1,mem=200G,node=1`，10 秒就結束。也就是 GPU 分到了，torch 卻用不了，更像是 hgpn05 的 GPU 或驅動有問題。
 - `swork.sh`（不在 repo 裡）的開頭改為多印兩行：GPU 型號和驅動版本（`nvidia-smi`），以及 torch 版本、CUDA 版本、GPU 是否可用。以後每個工作都能直接看出是不是節點的問題。
 - 重送為工作 508245（`swork.sh` 已在遠端加上 GPU 檢查的兩行）。
+
+## 2026-11-29：主訓練完成（#16，工作 508245）
+
+- 節點 hgpn19（H100 80GB，驅動 550.127.08），`exit code 0`。
+- 訓練 3 小時 46 分，2,382 步，每步約 4.8 秒；每次評估約 167 秒（807 題）。工作從 17:38 跑到 21:32，總共約 3 小時 54 分。
+- 可訓練參數 38,879,232，佔全部的 0.49%。
+- 輸出：`runs/gemma-4-E4B-it-20261129-173830`。
+
+**loss：**
+
+| epoch | 訓練 loss（每 10 步的平均） | 該 epoch 內的 eval_loss |
+|---|---|---|
+| 0～1 | 0.642（最後 50 步 0.536） | 0.588 → 0.562 → 0.541 → **0.527** |
+| 1～2 | 0.423（最後 50 步 0.395） | 0.535 → 0.533 → **0.524（第 1,400 步，最低）** → 0.530 |
+| 2～3 | 0.279（最後 50 步 0.285） | 0.597 → 0.594 → 0.597 → 0.597 |
+
+- **最好的 checkpoint 是第 1,400 步**（epoch 1.76，eval_loss 0.5238）。`load_best_model_at_end` 有生效：最後的 eval metrics 也是 0.5238，所以 run 資料夾裡的 adapter 就是第 1,400 步的版本。
+- **第 3 個 epoch 過擬合：** 一進入第 3 個 epoch，eval_loss 就從 0.53 跳到 0.60，訓練 loss 則繼續降到 0.28。這是模型第 3 次看到同樣的題目，開始背答案。第 2 個 epoch 的 eval_loss 也只比第 1 個 epoch 結束時好一點（0.527 → 0.524）。之後再訓練，2 個 epoch 就夠了，可以省下約 1 小時 15 分。
+- 警告 `We recommend enable upcast_layernorm in quantized training` 不影響訓練完成，先不處理。
+
+**順便發現：** B 組輸入裡的「圖片說明」是用 Markdown 寫的長篇描述（`**主體建築：**`、`**總結：**` 等）。基準模型在 B 組用 Markdown 回答，很可能是在模仿輸入的格式，不是模型本身的習慣。

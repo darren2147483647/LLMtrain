@@ -1,10 +1,10 @@
 # 交接：繁中多模態問答 QLoRA 訓練
 
-最後更新：2026-11-29。完整經過見 [WORKLOG.md](WORKLOG.md)，操作步驟見 [RUNBOOK.md](RUNBOOK.md)。
+最後更新：2026-11-30。完整經過見 [WORKLOG.md](WORKLOG.md)，操作步驟見 [RUNBOOK.md](RUNBOOK.md)。
 
 ## 現在的狀態
 
-程式、設定和測試都在 `main`。在國網 Nano5 上已經完成：安裝、資料準備、冒煙測試的訓練和續訓、未微調 E4B 的基準評估。**還沒有訓練主模型。**
+程式、設定和測試都在 `main`。在國網 Nano5 上已經完成：安裝、資料準備、冒煙測試的訓練和續訓、未微調 E4B 的基準評估、主訓練。**還沒有用微調後的模型評估測試集。**
 
 | 步驟（RUNBOOK） | 狀態 | 結果 |
 |---|---|---|
@@ -13,8 +13,8 @@
 | 3. 冒煙測試訓練、續訓 | ✅ | `runs/LFM2.5-VL-1.6B-20261118-105455`，最佳 `checkpoint-12`（eval_loss 0.803） |
 | 3. 冒煙測試預測 | ❌ 不做 | LFM2-VL 的預測在 LLaMA-Factory 中不能用（見下方「已知問題」） |
 | 4. 基準評估（Gemma 4 E4B） | ✅ | 工作 507342，32 分鐘；char_f1 0.567，誤拒答 9.1%（分數見 WORKLOG） |
-| 5. 主訓練 | ⬜ | |
-| 6. 評估微調後的模型 | ⬜ | |
+| 5. 主訓練 | ✅ | 工作 508245，3 小時 54 分；最好的是第 1,400 步（eval_loss 0.524），第 3 個 epoch 過擬合 |
+| **6. 評估微調後的模型** | **⬜ 下一步** | |
 | 7. 匯出 | ⬜ | |
 
 ## 在 Nano5 上的工作方式
@@ -36,14 +36,17 @@
 
 ## 下一個工作
 
-1. **分析基準的個別題目：** 用 507342 的 `row_scores.jsonl`（舊格式，第 i 行是 `line: i`，對應 id `test-{i:05d}`）看 AB 組的誤拒答和 B 組的答案寫法，決定主訓練前要不要調整資料或提示詞。
-2. **主訓練（#7），約 2,400 步：**
+**用微調後的 adapter 評估測試集**（工單 #17）：
 
-   ```bash
-   sbatch swork.sh python -m llmtrain.run train configs/train_gemma4_e4b_qlora.yaml --data data/mmqa
-   ```
+```bash
+sbatch swork.sh python -m llmtrain.run predict configs/predict_gemma4_e4b.yaml --data data/mmqa --adapter runs/gemma-4-E4B-it-20261129-173830
+```
 
-   很可能超過 `swork.sh` 的 3 小時上限。先跑一個短的訓練量測每步的時間，再把 `--time` 調長；`normal` partition 最長 48 小時。萬一中途因為時間到而中斷，用同一個指令加上 `--resume runs/gemma-4-E4B-it-<時間>` 重新送出，就會從最新的 checkpoint 接著訓練。
+約 35 分鐘。跑完後和 507342 的基準比較（WORKLOG「完整基準評估」），分成全部和 A / B / AB 三組。
+
+**主訓練的結果**在 WORKLOG「主訓練完成」那一節。重點是第 3 個 epoch 過擬合；之後要重新訓練時，改成 2 個 epoch 就夠了。
+
+**節點問題：** 508168 被分配到 hgpn05，Slurm 有分配 GPU，但 torch 看不到。重送到 hgpn19 就正常了。`swork.sh` 現在會在開頭印出 GPU 型號、驅動版本，以及 GPU 是否可用；再遇到這種情況，看 log 開頭就知道是不是節點的問題。
 
 **每個要在 Nano5 上跑的工作，都先開一支 GitHub 工單**，在工單上記錄 Job ID。
 
