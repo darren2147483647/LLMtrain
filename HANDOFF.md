@@ -1,10 +1,10 @@
 # 交接：繁中多模態問答 QLoRA 訓練
 
-最後更新：2026-11-28。完整經過見 [WORKLOG.md](WORKLOG.md)，操作步驟見 [RUNBOOK.md](RUNBOOK.md)。
+最後更新：2026-11-29。完整經過見 [WORKLOG.md](WORKLOG.md)，操作步驟見 [RUNBOOK.md](RUNBOOK.md)。
 
 ## 現在的狀態
 
-程式、設定和測試都在 `main`。在國網 Nano5 上已經完成：安裝、資料準備、冒煙測試的訓練和續訓。**還沒有跑過任何預測，也還沒有訓練主模型。**
+程式、設定和測試都在 `main`。在國網 Nano5 上已經完成：安裝、資料準備、冒煙測試的訓練和續訓、未微調 E4B 的基準評估。**還沒有訓練主模型。**
 
 | 步驟（RUNBOOK） | 狀態 | 結果 |
 |---|---|---|
@@ -12,7 +12,7 @@
 | 2. 準備資料 | ✅ | 7,945 筆，圖片失敗 0，輸出在 `~/LLMtrain/data/mmqa` |
 | 3. 冒煙測試訓練、續訓 | ✅ | `runs/LFM2.5-VL-1.6B-20261118-105455`，最佳 `checkpoint-12`（eval_loss 0.803） |
 | 3. 冒煙測試預測 | ❌ 不做 | LFM2-VL 的預測在 LLaMA-Factory 中不能用（見下方「已知問題」） |
-| **4. 基準評估（Gemma 4 E4B）** | **⬜ 下一步** | |
+| 4. 基準評估（Gemma 4 E4B） | ✅ | 工作 507342，32 分鐘；char_f1 0.567，誤拒答 9.1%（分數見 WORKLOG） |
 | 5. 主訓練 | ⬜ | |
 | 6. 評估微調後的模型 | ⬜ | |
 | 7. 匯出 | ⬜ | |
@@ -25,47 +25,34 @@
 - 送出之後執行一次 `squeue -u $USER` 或 `sh scheck.sh`，確認沒有重複送出。之前曾經同時跑了兩個 tunnel，也重複送出過兩個基準評估。
 - **策略：** 先用 Gemma 4 E4B（或更小的模型）確認流程可行、微調確實有幫助，之後才考慮換更大的模型。
 
-## 下一個工作：基準評估（進行中）
+## 基準評估（已完成）
 
-**第一次嘗試（479091）超時。** 3 小時只跑了 474/792 題，平均每題 22.7 秒，而且 LLaMA-Factory 要等全部跑完才寫出預測，所以沒有留下任何結果。
+完整經過見 WORKLOG 2026-11-28：
+- 第一次（479091）3 小時超時，每題 22.7 秒；
+- 根本原因是 LLaMA-Factory 的 `gemma4n` 範本把 `<|think|>` 寫死，E4B 每題都用英文寫 1,000 字以上的推理（#11）；
+- 把 LLaMA-Factory 改為內建並修正範本（#12），驗證後（#13）重跑完整的 792 題（#14，工作 507342），只花 31 分鐘。
 
-當時的設定是 4-bit、batch size 1（計算精度是 bf16，不是 fp32）。目前還不知道慢的主因是「每個 token 太慢」還是「答案太長」，分析過程見 WORKLOG。
+**基準分數**在 WORKLOG「完整基準評估」那一節，分成全部和 A / B / AB 三組。微調後的模型就和這組數字比較。
 
-**根本原因（#11）：** LLaMA-Factory 的 `gemma4n` 範本把 `<|think|>` 寫死在 system 段，所以就算設了 `enable_thinking: false`，E4B 還是會思考，每題用英文寫 1,000 字以上的推理。
+## 下一個工作
 
-**已修正（#12）：** LLaMA-Factory 改為內建在 `src/llamafactory/`，不再依賴上游（見 THIRD_PARTY.md）。範本已經改成 Gemma 4 官方的關閉思考格式。
+1. **#15：預測檔帶 id。** 程式已推送（`db483d8`）。在工作站上要 `git pull`、用同一個資料集版本重新產生 `data/mmqa`，再跑一次驗證工作，步驟寫在 #15。這個改動只影響怎麼對題，不影響模型的回答，所以 507342 的基準仍然有效。
+2. **分析基準的個別題目：** 用 507342 的 `row_scores.jsonl` 看 AB 組的誤拒答和 B 組的答案寫法，決定主訓練前要不要調整資料或提示詞。
+3. **主訓練（#7），約 2,400 步：**
 
-**已驗證（#13，工作 507239）：** 重裝後 60 個測試通過。用 16 題重跑，每題約 2.8 秒，平均答案 55 字，不再思考。
+   ```bash
+   sbatch swork.sh python -m llmtrain.run train configs/train_gemma4_e4b_qlora.yaml --data data/mmqa
+   ```
 
-**下一步：** 跑完整的 792 題基準評估（工單另開），預計約 45 分鐘。
+   很可能超過 `swork.sh` 的 3 小時上限。先跑一個短的訓練量測每步的時間，再把 `--time` 調長；`normal` partition 最長 48 小時。萬一中途因為時間到而中斷，用同一個指令加上 `--resume runs/gemma-4-E4B-it-<時間>` 重新送出，就會從最新的 checkpoint 接著訓練。
 
 **每個要在 Nano5 上跑的工作，都先開一支 GitHub 工單**，在工單上記錄 Job ID。
-
-**評分指標在 2026-11-28 擴充了：** 新增 BLEU-4、ROUGE-1/2/L、`semantic_similarity` 和 `mean_prediction_chars`，另外會寫出 `row_scores.jsonl`（見 RUNBOOK 步驟 6）。
-
-**成功的條件：**
-- `tail -n 5 logs/swork_<工作編號>.log` 印出 `scored 792 predictions ...`；
-- `runs/predict-gemma-4-E4B-it-base-<時間>/metrics.json` 裡的 `alignment.label_mismatches` 接近 0；
-- 把 `metrics.json` 的 `overall` 和 `by_group` 記進 WORKLOG，這就是之後要比較的基準。
-
-**同時要確認的事：**
-- Gemma 4 E4B 能載入，第一次會下載約 16 GB；
-- 圖片 token 加上文字後沒有超過 `cutoff_len: 4096`（log 裡不應該有被截斷的警告）；
-- VRAM 用量（之後主訓練要參考）。
 
 **失敗時：** log 最後幾行只是 `run.py` 的 `CalledProcessError`，真正的原因在前面：
 
 ```bash
 grep -n -E "Error|error:" logs/swork_<工作編號>.log | grep -v CalledProcessError | head -n 5
 ```
-
-**成功之後：** 跑主訓練，約 2,400 步：
-
-```bash
-sbatch swork.sh python -m llmtrain.run train configs/train_gemma4_e4b_qlora.yaml --data data/mmqa
-```
-
-主訓練很可能超過 `swork.sh` 的 3 小時上限。先用基準評估的實際耗時估計需要多久，再把 `swork.sh` 的 `--time` 調長；`normal` partition 最長 48 小時。萬一訓練中途因為時間到而中斷，也不會白費：用同一個指令加上 `--resume runs/gemma-4-E4B-it-<時間>` 重新送出，就會從最新的 checkpoint 接著訓練。
 
 ## 不在 repo 裡的檔案
 
@@ -93,7 +80,8 @@ sbatch swork.sh python -m llmtrain.run train configs/train_gemma4_e4b_qlora.yaml
 ## Issue 狀態
 
 - **#2、#3、#4、#5：** 已完成並關閉。
-- **#6：預測和評估的串接。** 等基準評估跑完，就是最後的驗證。
+- **#6、#9～#14：** 已完成並關閉（預測和評分的串接、評分指標、基準評估超時的分析、內建 LLaMA-Factory 和範本修正、完整基準評估）。
+- **#15：預測檔帶 id。** 程式已推送，等 Nano5 驗證。
 - **#7：主訓練、匯出、操作說明。** 等主訓練跑完才能驗證。
 - **#1：** 規格本身，保持開啟，直到 #6 和 #7 都完成。
 
