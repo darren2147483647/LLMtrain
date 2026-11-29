@@ -360,5 +360,6 @@ sbatch -J baseline_e4b -p normal -t 03:00:00 swork.sh python -m llmtrain.run pre
 
 - 節點 **hgpn05**，時間上限 12 小時。LLaMA-Factory 在解析參數時停下：`ValueError: Your setup doesn't support bf16/gpu`，代表這個工作裡的 torch 看不到 GPU。
 - 之前成功的工作都在別的節點：507342 在 hgpn20、508094 在 hgpn19，環境和 `swork.sh` 都相同。所以目前懷疑是 hgpn05 這個節點的 GPU 或驅動有問題，還沒證實。
-- `sacct ... AllocTRES` 沒有印出任何一列，所以無法確認 Slurm 有沒有分配 GPU。
+- `sacct` 顯示 Slurm **有分配** GPU：`FAILED`、hgpn05、`billing=4,cpu=4,gres/gpu=1,mem=200G,node=1`，10 秒就結束。也就是 GPU 分到了，torch 卻用不了，更像是 hgpn05 的 GPU 或驅動有問題。
 - `swork.sh`（不在 repo 裡）的開頭改為多印兩行：GPU 型號和驅動版本（`nvidia-smi`），以及 torch 版本、CUDA 版本、GPU 是否可用。以後每個工作都能直接看出是不是節點的問題。
+- 重送為工作 508245（`swork.sh` 已在遠端加上 GPU 檢查的兩行）。
