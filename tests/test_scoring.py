@@ -139,41 +139,44 @@ def write_jsonl(path, rows):
     path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
 
 
-def meta_line(answer, qtype="fact", group="A", answer_short="短"):
-    return {"group": group, "doc_id": 1, "qtype": qtype, "answer": answer, "answer_short": answer_short}
+def meta_line(id_, answer, qtype="fact", group="A", answer_short="短"):
+    return {"id": id_, "group": group, "doc_id": 1, "qtype": qtype, "answer": answer, "answer_short": answer_short}
+
+
+def pred_line(id_, predict):
+    # generated_predictions.jsonl as the vendored SFT trainer writes it: id / prompt / predict / label.
+    return {"id": id_, "prompt": "...", "predict": predict, "label": "..."}
+
+
+def evaluate(tmp_path, preds, metas, **kwargs):
+    write_jsonl(tmp_path / "pred.jsonl", preds)
+    write_jsonl(tmp_path / "meta.jsonl", metas)
+    return evaluate_files(tmp_path / "pred.jsonl", tmp_path / "meta.jsonl", tmp_path / "metrics.json", **kwargs)
 
 
 def test_evaluate_files_scores_llamafactory_predictions_against_meta(tmp_path):
-    # generated_predictions.jsonl as LLaMA-Factory's SFT trainer writes it: prompt / predict / label.
-    write_jsonl(tmp_path / "pred.jsonl", [
-        {"prompt": "...", "predict": "答案是短。", "label": "答案是短。"},
-        {"prompt": "...", "predict": "提供的資料沒有提到。", "label": "提供的資料沒有提到。"},
-    ])
-    write_jsonl(tmp_path / "meta.jsonl", [
-        meta_line("答案是短。"),
-        meta_line("提供的資料沒有提到。", qtype="unanswerable", answer_short=""),
-    ])
-
-    result = evaluate_files(tmp_path / "pred.jsonl", tmp_path / "meta.jsonl", tmp_path / "metrics.json")
+    result = evaluate(
+        tmp_path,
+        [pred_line("t-0", "答案是短。"), pred_line("t-1", "提供的資料沒有提到。")],
+        [meta_line("t-0", "答案是短。"), meta_line("t-1", "提供的資料沒有提到。", qtype="unanswerable", answer_short="")],
+    )
 
     assert json.loads((tmp_path / "metrics.json").read_text(encoding="utf-8")) == result
     assert result["overall"]["char_f1"] == pytest.approx(1.0)
     assert result["overall"]["refusal_rate_unanswerable"] == 1.0
-    assert result["alignment"] == {"label_mismatches": 0}
 
 
 def test_evaluate_files_writes_every_metric_per_row_for_inspection(tmp_path):
-    write_jsonl(tmp_path / "pred.jsonl", [
-        {"prompt": "", "predict": "答案是短。", "label": "答案是短。"},
-        {"prompt": "", "predict": "不知道", "label": "答案是長。"},
-    ])
-    write_jsonl(tmp_path / "meta.jsonl", [meta_line("答案是短。"), meta_line("答案是長。", group="B")])
     embed = FakeEmbedder({"答案是短。": [1.0, 0.0], "不知道": [0.0, 1.0], "答案是長。": [1.0, 0.0]})
-
-    evaluate_files(tmp_path / "pred.jsonl", tmp_path / "meta.jsonl", tmp_path / "metrics.json", embed=embed)
+    evaluate(
+        tmp_path,
+        [pred_line("t-0", "答案是短。"), pred_line("t-1", "不知道")],
+        [meta_line("t-0", "答案是短。"), meta_line("t-1", "答案是長。", group="B")],
+        embed=embed,
+    )
 
     rows = [json.loads(line) for line in (tmp_path / "row_scores.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert [r["line"] for r in rows] == [0, 1]
+    assert [r["id"] for r in rows] == ["t-0", "t-1"]
     assert rows[1]["group"] == "B" and rows[1]["prediction"] == "不知道" and rows[1]["answer"] == "答案是長。"
     assert rows[0]["char_f1"] == pytest.approx(1.0) and rows[0]["semantic_similarity"] == pytest.approx(1.0)
     assert rows[1]["semantic_similarity"] == pytest.approx(0.0)
@@ -185,35 +188,35 @@ def test_mean_prediction_chars_shows_how_long_the_answers_are():
     assert overall["mean_prediction_chars"] == pytest.approx((3 + 8) / 2)  # punctuation not counted
 
 
+def test_evaluate_files_matches_predictions_by_id_not_by_line(tmp_path):
+    answers = [f"第{i}個答案。" for i in range(5)]
+    preds = [pred_line(f"t-{i}", a) for i, a in enumerate(answers)]
+    result = evaluate(tmp_path, list(reversed(preds)), [meta_line(f"t-{i}", a) for i, a in enumerate(answers)])
+    assert result["overall"]["char_f1"] == pytest.approx(1.0)
+
+
 def test_evaluate_files_with_a_limit_scores_against_the_first_metadata_rows(tmp_path):
     # max_samples=N makes LLaMA-Factory predict only the first N test rows.
-    write_jsonl(tmp_path / "pred.jsonl", [{"prompt": "", "predict": "a", "label": "a"}])
-    write_jsonl(tmp_path / "meta.jsonl", [meta_line("a"), meta_line("b")])
-
-    result = evaluate_files(tmp_path / "pred.jsonl", tmp_path / "meta.jsonl", tmp_path / "metrics.json", limit=1)
-    assert result["overall"]["n"] == 1 and result["alignment"] == {"label_mismatches": 0}
+    result = evaluate(tmp_path, [pred_line("t-0", "a")], [meta_line("t-0", "a"), meta_line("t-1", "b")], limit=1)
+    assert result["overall"]["n"] == 1
 
 
-def test_evaluate_files_rejects_a_different_row_count(tmp_path):
-    write_jsonl(tmp_path / "pred.jsonl", [{"prompt": "", "predict": "a", "label": "a"}])
-    write_jsonl(tmp_path / "meta.jsonl", [meta_line("a"), meta_line("b")])
-
-    with pytest.raises(ValueError, match="1 predictions but 2"):
-        evaluate_files(tmp_path / "pred.jsonl", tmp_path / "meta.jsonl", tmp_path / "metrics.json")
+def test_evaluate_files_rejects_a_dropped_example(tmp_path):
+    with pytest.raises(ValueError, match=r"1 ids not predicted \(first: \['t-1'\]\)"):
+        evaluate(tmp_path, [pred_line("t-0", "a")], [meta_line("t-0", "a"), meta_line("t-1", "b")])
 
 
-def test_evaluate_files_rejects_predictions_in_a_different_order(tmp_path):
-    answers = [f"第{i}個答案。" for i in range(10)]
-    write_jsonl(tmp_path / "pred.jsonl", [{"prompt": "", "predict": a, "label": a} for a in reversed(answers)])
-    write_jsonl(tmp_path / "meta.jsonl", [meta_line(a) for a in answers])
-
-    with pytest.raises(ValueError, match="do not line up"):
-        evaluate_files(tmp_path / "pred.jsonl", tmp_path / "meta.jsonl", tmp_path / "metrics.json")
+def test_evaluate_files_rejects_an_id_missing_from_the_metadata(tmp_path):
+    with pytest.raises(ValueError, match=r"1 predicted ids not in the metadata \(first: \['x-9'\]\)"):
+        evaluate(tmp_path, [pred_line("t-0", "a"), pred_line("x-9", "b")], [meta_line("t-0", "a")])
 
 
-def test_a_label_truncated_by_cutoff_len_still_lines_up(tmp_path):
-    write_jsonl(tmp_path / "pred.jsonl", [{"prompt": "", "predict": "x", "label": "第一句。第二"}])
-    write_jsonl(tmp_path / "meta.jsonl", [meta_line("第一句。第二句。")])
+def test_evaluate_files_rejects_a_duplicated_id(tmp_path):
+    with pytest.raises(ValueError, match="t-0 is predicted twice"):
+        evaluate(tmp_path, [pred_line("t-0", "a"), pred_line("t-0", "a")], [meta_line("t-0", "a")])
 
-    result = evaluate_files(tmp_path / "pred.jsonl", tmp_path / "meta.jsonl", tmp_path / "metrics.json")
-    assert result["alignment"] == {"label_mismatches": 0}
+
+def test_evaluate_files_rejects_predictions_without_ids(tmp_path):
+    # Datasets prepared before ids existed: LLaMA-Factory writes "id": null.
+    with pytest.raises(ValueError, match="re-run llmtrain.prepare"):
+        evaluate(tmp_path, [pred_line(None, "a")], [meta_line("t-0", "a")])

@@ -11,6 +11,9 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# Modified by the LLMtrain project (2026-11-29): align_dataset keeps the `id` column as `_id`.
+# See THIRD_PARTY.md.
 import json
 import os
 from abc import abstractmethod
@@ -406,6 +409,7 @@ def align_dataset(
     _images: []
     _videos: []
     _audios: []
+    _id: the `id` column, or None
     """
     column_names = list(next(iter(dataset)).keys())
     kwargs = {}
@@ -417,8 +421,12 @@ def align_dataset(
         )
 
     dataset_converter = get_dataset_converter(dataset_attr.formatting, dataset_attr, data_args)
+
+    def convert(example: dict[str, Any]) -> dict[str, Any]:
+        return {**dataset_converter(example), "_id": example[dataset_attr.id] if dataset_attr.id else None}
+
     return dataset.map(
-        dataset_converter,
+        convert,
         batched=False,
         remove_columns=column_names,
         **kwargs,

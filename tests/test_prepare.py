@@ -105,7 +105,7 @@ def test_writes_dataset_info_registering_each_split_for_llamafactory(tmp_path):
         assert info[f"mmqa_{split}"] == {
             "file_name": f"mmqa_{split}.jsonl",
             "formatting": "sharegpt",
-            "columns": {"messages": "messages", "images": "images"},
+            "columns": {"id": "id", "messages": "messages", "images": "images"},
             "tags": {
                 "role_tag": "role",
                 "content_tag": "content",
@@ -127,6 +127,8 @@ def test_metadata_file_lines_up_with_each_split_for_evaluation(tmp_path):
         records = read_jsonl(tmp_path / f"mmqa_{split}.jsonl")
         metas = read_jsonl(tmp_path / f"mmqa_{split}.meta.jsonl")
         assert len(records) == len(metas)
+        # Scoring joins predictions to metadata on this id, carried through LLaMA-Factory.
+        assert [r["id"] for r in records] == [m["id"] for m in metas] == [f"{split}-{i:05d}" for i in range(len(records))]
         for record, meta in zip(records, metas):
             assert "doc_id" not in record  # metadata stays out of the training file
             assert str(meta["doc_id"]) == doc_of(record)

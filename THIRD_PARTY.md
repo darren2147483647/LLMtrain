@@ -18,3 +18,4 @@
 | 日期 | 檔案 | 修改內容 |
 |---|---|---|
 | 2026-11-28 | `data/template.py` | 新增 `Gemma4Template`，`gemma4` / `gemma4n` 改用它。`enable_thinking: false` 時改成 Gemma 4 官方的關閉思考格式：system 段不帶 `<|think|>`，沒有 system 時不輸出 system 段，回答前不加空的思考區塊。開啟思考時的輸出和上游完全相同。這兩個範本也不再印出「請加 `_nothink` 後綴」的 warning。測試：`tests/test_gemma4_template.py` |
+| 2026-11-29 | `data/parser.py`、`data/converter.py`、`data/processor/unsupervised.py`、`data/collator.py`、`train/sft/trainer.py` | 資料可以有 `id` 欄位（在 `dataset_info.json` 的 `columns` 註冊）。預測時 `id` 會一路帶到 `generated_predictions.jsonl`，每行變成 `{"id", "prompt", "predict", "label"}`；資料沒有 `id` 時寫 `null`。collator 在組 batch 前拿掉 `id`，所以不影響模型輸入。訓練用的處理器不受影響。見 #15 |

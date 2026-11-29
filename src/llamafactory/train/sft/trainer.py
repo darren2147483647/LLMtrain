@@ -14,6 +14,9 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# Modified by the LLMtrain project (2026-11-29): save_predictions writes each example's `id`.
+# See THIRD_PARTY.md.
 
 import json
 import os
@@ -225,6 +228,8 @@ class CustomSeq2SeqTrainer(Seq2SeqTrainer):
         decoded_preds = self.processing_class.batch_decode(preds, skip_special_tokens=skip_special_tokens)
         decoded_labels = self.processing_class.batch_decode(labels, skip_special_tokens=skip_special_tokens)
 
+        ids = list(dataset["id"]) if "id" in dataset.column_names else [None] * len(decoded_inputs)
         with open(output_prediction_file, "w", encoding="utf-8") as f:
-            for text, pred, label in zip(decoded_inputs, decoded_preds, decoded_labels):
-                f.write(json.dumps({"prompt": text, "predict": pred, "label": label}, ensure_ascii=False) + "\n")
+            for id_, text, pred, label in zip(ids, decoded_inputs, decoded_preds, decoded_labels):
+                row = {"id": id_, "prompt": text, "predict": pred, "label": label}
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")

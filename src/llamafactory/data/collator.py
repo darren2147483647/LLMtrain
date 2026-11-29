@@ -14,6 +14,9 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# Modified by the LLMtrain project (2026-11-29): drops the `id` feature before padding.
+# See THIRD_PARTY.md.
 
 import copy
 import inspect
@@ -343,6 +346,7 @@ class MultiModalDataCollatorForSeq2Seq(DataCollatorForSeq2Seq):
             images = feature.pop("images", None) or []
             videos = feature.pop("videos", None) or []
             audios = feature.pop("audios", None) or []
+            feature.pop("id", None)  # only save_predictions reads it, from the dataset
             batch_images.extend(images)
             batch_videos.extend(videos)
             batch_audios.extend(audios)

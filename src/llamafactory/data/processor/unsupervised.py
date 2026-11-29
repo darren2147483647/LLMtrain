@@ -11,6 +11,9 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# Modified by the LLMtrain project (2026-11-29): keeps each example's `id` for save_predictions.
+# See THIRD_PARTY.md.
 
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any, Optional
@@ -81,6 +84,7 @@ class UnsupervisedDatasetProcessor(DatasetProcessor):
             model_inputs["images"].append(examples["_images"][i])
             model_inputs["videos"].append(examples["_videos"][i])
             model_inputs["audios"].append(examples["_audios"][i])
+            model_inputs["id"].append(examples["_id"][i])
 
         return model_inputs
 

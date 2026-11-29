@@ -35,10 +35,6 @@ Embedder = Callable[[Sequence[str]], Sequence[Sequence[float]]]
 
 NGRAM_METRICS = ("bleu_4", "rouge_1", "rouge_2", "rouge_l")
 
-# If more than this share of labels disagree with the metadata answers, the two files are
-# assumed to be in different orders rather than merely truncated or re-tokenised.
-MAX_LABEL_MISMATCH = 0.1
-
 # A refusal opens by saying the material lacks the answer. Every unanswerable reference answer
 # in the training data opens this way (「提供的資料沒有提到……」 for A / AB, 「提供的圖片沒有拍到……」
 # for B), and no answerable one does; matching only the opening keeps answers that merely
@@ -184,14 +180,31 @@ def _read_jsonl(path: Path) -> list[dict]:
         return [json.loads(line) for line in f if line.strip()]
 
 
-def _label_matches(label: str, answer: str) -> bool:
-    # The label is the reference answer as LLaMA-Factory tokenised and decoded it; cutoff_len
-    # can truncate it, so a prefix of the answer still counts as the same row.
-    label, answer = _normalize(label), _normalize(answer)
-    return bool(label) and answer.startswith(label)
-
-
 ROW_SCORES_FILE = "row_scores.jsonl"
+
+
+def _join_on_id(predictions: list[dict], metas: list[dict]) -> list[dict]:
+    """Pair each prediction with the metadata row of the same id, in metadata order.
+
+    Raises unless the predictions cover exactly the given metadata rows, each once: a missing
+    id means LLaMA-Factory dropped an example, and a prediction without an id comes from a
+    dataset prepared before ids existed (re-run llmtrain.prepare)."""
+    by_id = {}
+    for p in predictions:
+        if p.get("id") is None:
+            raise ValueError("a prediction has no id; re-run llmtrain.prepare and predict again")
+        if p["id"] in by_id:
+            raise ValueError(f"id {p['id']} is predicted twice")
+        by_id[p["id"]] = p
+    expected = [m["id"] for m in metas]
+    missing = [i for i in expected if i not in by_id]
+    unknown = sorted(set(by_id) - set(expected))
+    if missing or unknown:
+        raise ValueError(
+            f"predictions and metadata differ: {len(missing)} ids not predicted (first: {missing[:5]}), "
+            f"{len(unknown)} predicted ids not in the metadata (first: {unknown[:5]})"
+        )
+    return [{"prediction": by_id[m["id"]]["predict"], "meta": m} for m in metas]
 
 
 def evaluate_files(
@@ -199,27 +212,21 @@ def evaluate_files(
 ) -> dict:
     """Score LLaMA-Factory's generated_predictions.jsonl against a .meta.jsonl and write the
     metrics as JSON, plus every row's scores to row_scores.jsonl next to it (for finding, say,
-    answers with high semantic similarity but low char_f1). Line i of the predictions must
-    belong to line i of the metadata. limit: the run's max_samples, if any — LLaMA-Factory
-    then predicted only the first `limit` rows, so only those metadata rows are compared."""
-    predictions, metas = _read_jsonl(predictions_path), _read_jsonl(meta_path)
+    answers with high semantic similarity but low char_f1). Predictions and metadata are
+    joined on "id". limit: the run's max_samples, if any — LLaMA-Factory then predicted only
+    the first `limit` rows, so only those metadata rows are expected."""
+    metas = _read_jsonl(meta_path)
     if limit is not None:
         metas = metas[:limit]
-    if len(predictions) != len(metas):
-        raise ValueError(f"{len(predictions)} predictions but {len(metas)} metadata rows")
-    mismatches = sum(not _label_matches(p["label"], m["answer"]) for p, m in zip(predictions, metas))
-    if metas and mismatches / len(metas) > MAX_LABEL_MISMATCH:
-        raise ValueError(f"predictions and metadata do not line up: {mismatches}/{len(metas)} labels differ")
-    samples = [{"prediction": p["predict"], "meta": m} for p, m in zip(predictions, metas)]
+    samples = _join_on_id(_read_jsonl(predictions_path), metas)
     rows = row_scores(samples, embed)
     result = _aggregate(samples, rows)
-    result["alignment"] = {"label_mismatches": mismatches}
     out_path = Path(out_path)
     out_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     with open(out_path.with_name(ROW_SCORES_FILE), "w", encoding="utf-8") as f:
-        for i, (sample, row) in enumerate(zip(samples, rows)):
+        for sample, row in zip(samples, rows):
             meta = sample["meta"]
-            line = {"line": i, "group": meta["group"], "qtype": meta["qtype"], **row,
+            line = {"id": meta["id"], "group": meta["group"], "qtype": meta["qtype"], **row,
                     "prediction": sample["prediction"], "answer": meta["answer"]}
             f.write(json.dumps(line, ensure_ascii=False) + "\n")
     return result
@@ -241,7 +248,7 @@ def main(argv=None) -> None:
     result = evaluate_files(args.predictions, args.meta, args.out, embed=embed, limit=args.limit)
     for name, metrics in [("overall", result["overall"]), *result["by_group"].items()]:
         print(f"{name}: " + ", ".join(f"{k}={v:.3f}" if isinstance(v, float) else f"{k}={v}" for k, v in metrics.items()))
-    print(f"label mismatches: {result['alignment']['label_mismatches']} (see {args.out} for per-qtype metrics)")
+    print(f"see {args.out} for per-qtype metrics")
 
 
 if __name__ == "__main__":

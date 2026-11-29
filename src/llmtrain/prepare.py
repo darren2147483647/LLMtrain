@@ -9,7 +9,7 @@ first run takes roughly an hour; re-runs skip images already on disk).
 
 Outputs, all in --out:
     mmqa_{train,val,test}.jsonl       sharegpt samples LLaMA-Factory trains/evaluates on
-    mmqa_{train,val,test}.meta.jsonl  per-sample metadata for scoring; line i <-> line i
+    mmqa_{train,val,test}.meta.jsonl  per-sample metadata for scoring, joined on "id"
     dataset_info.json                 registers mmqa_train / mmqa_val / mmqa_test
     manifest.json                     source revision, seed, per-split doc_ids and counts,
                                       rows excluded for failed images, token length stats
@@ -91,10 +91,13 @@ def prepare(
     for split in SPLITS:
         pairs = list(zip(records[split], metas[split]))
         rng.shuffle(pairs)
-        records[split], metas[split] = [r for r, _ in pairs], [m for _, m in pairs]
+        # The id travels through LLaMA-Factory into generated_predictions.jsonl, so scoring
+        # matches predictions to metadata by id rather than by line number.
+        ids = [f"{split}-{i:05d}" for i in range(len(pairs))]
+        records[split] = [{"id": id_, **r} for id_, (r, _) in zip(ids, pairs)]
+        metas[split] = [{"id": id_, **m} for id_, (_, m) in zip(ids, pairs)]
     for split in SPLITS:
         _write_jsonl(out_dir / f"mmqa_{split}.jsonl", records[split])
-        # Line i of the .meta file describes line i of the training file.
         _write_jsonl(out_dir / f"mmqa_{split}.meta.jsonl", metas[split])
     _write_json(out_dir / "dataset_info.json", {f"mmqa_{s}": _dataset_entry(s) for s in SPLITS})
 
@@ -151,7 +154,7 @@ def _dataset_entry(split: str) -> dict:
     return {
         "file_name": f"mmqa_{split}.jsonl",
         "formatting": "sharegpt",
-        "columns": {"messages": "messages", "images": "images"},
+        "columns": {"id": "id", "messages": "messages", "images": "images"},
         "tags": {
             "role_tag": "role",
             "content_tag": "content",

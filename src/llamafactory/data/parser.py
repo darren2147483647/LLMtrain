@@ -11,6 +11,10 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# Modified by the LLMtrain project (2026-11-29): an optional `id` column, carried through to
+# generated_predictions.jsonl.
+# See THIRD_PARTY.md.
 
 import json
 import os
@@ -38,6 +42,7 @@ class DatasetAttr:
     folder: str | None = None
     num_samples: int | None = None
     # common columns
+    id: str | None = None
     system: str | None = None
     tools: str | None = None
     images: str | None = None
@@ -78,7 +83,7 @@ class DatasetAttr:
         self.set_attr("num_samples", attr)
 
         if "columns" in attr:
-            column_names = ["prompt", "query", "response", "history", "messages", "system", "tools"]
+            column_names = ["id", "prompt", "query", "response", "history", "messages", "system", "tools"]
             column_names += ["images", "videos", "audios", "chosen", "rejected", "kto_tag"]
             for column_name in column_names:
                 self.set_attr(column_name, attr["columns"])
