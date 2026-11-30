@@ -178,6 +178,14 @@ sbatch swork.sh python -m llmtrain.scoring --predictions runs/<預測資料夾>/
     --meta data/mmqa/mmqa_test.meta.jsonl --out runs/<預測資料夾>/metrics.json
 ```
 
+**評估某個 checkpoint：** `--adapter` 也可以指向 run 資料夾裡的 `checkpoint-N`，輸出資料夾會叫 `predict-<run>-checkpoint-N-<時間>`。加上 `eval_dataset=mmqa_val`，就改成用評估集算分數。
+
+**只算 eval_loss：** `evalloss` 用訓練設定檔，在評估集上算 eval_loss，算法和訓練中的定期評估相同，但不訓練。不加 `--adapter` 就是訓練前的模型，可以當作 loss 曲線的第 0 步：
+
+```bash
+python -m llmtrain.run evalloss configs/train_gemma4_e4b_qlora.yaml --data data/mmqa [--adapter runs/<run>/checkpoint-N]
+```
+
 ## 7. 匯出完整模型
 
 ```bash

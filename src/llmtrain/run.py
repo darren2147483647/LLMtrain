@@ -2,6 +2,7 @@
 
     python -m llmtrain.run train   CONFIG --data DATA_DIR [--resume RUN_DIR] [key=value ...]
     python -m llmtrain.run predict CONFIG --data DATA_DIR [--adapter RUN_DIR] [key=value ...]
+    python -m llmtrain.run evalloss CONFIG --data DATA_DIR [--adapter RUN_DIR] [key=value ...]
     python -m llmtrain.run export  CONFIG --adapter RUN_DIR [--out EXPORT_DIR] [key=value ...]
 
 train   creates runs/<model>-<YYYYmmdd-HHMMSS>/ and saves next to the checkpoints the exact
@@ -11,12 +12,17 @@ train   creates runs/<model>-<YYYYmmdd-HHMMSS>/ and saves next to the checkpoint
 predict creates runs/predict-<training run | model-base>-<timestamp>/, writes
         generated_predictions.jsonl and scores it into metrics.json and row_scores.jsonl
         (llmtrain.scoring). --no-semantic skips the embedding model.
+evalloss creates runs/evalloss-<training run | model-base>-<timestamp>/ and computes only the
+        eval_loss of a training config's eval_dataset, exactly as training's periodic evaluation
+        does; without --adapter it measures the untrained model (the curve's step 0).
+--adapter is a training run folder (its best adapter) or one of its checkpoint-N folders.
 export  merges the adapter into the bf16 base model (default: <RUN_DIR>/merged).
 
 Extra key=value arguments are passed to llamafactory-cli and override the config file.
 """
 
 import argparse
+import json
 import re
 import shlex
 import shutil
@@ -84,10 +90,18 @@ def train(config: Path, data: Path, resume: Path | None, extra: list[str]) -> Pa
     return run_dir
 
 
+def _source_tag(config: Path, adapter: Path | None) -> str:
+    """<training run>, <training run>-checkpoint-N, or <model>-base for the untrained model."""
+    if adapter is None:
+        return f"{_model_tag(config)}-base"
+    adapter = Path(adapter)
+    if adapter.name.startswith("checkpoint-"):
+        return f"{adapter.parent.name}-{adapter.name}"
+    return adapter.name
+
+
 def predict(config: Path, data: Path, adapter: Path | None, extra: list[str], no_semantic: bool = False) -> Path:
-    # predict-<training run>-<time> for an adapter, predict-<model>-base-<time> for the base model
-    source = adapter.name if adapter else f"{_model_tag(config)}-base"
-    out_dir = RUNS_DIR / f"predict-{source}-{_timestamp()}"
+    out_dir = RUNS_DIR / f"predict-{_source_tag(config, adapter)}-{_timestamp()}"
     _record_inputs(out_dir, config, data)
     overrides = _data_overrides(out_dir, data)
     if adapter is not None:
@@ -107,6 +121,20 @@ def predict(config: Path, data: Path, adapter: Path | None, extra: list[str], no
         f"{k}={v:.3f}" for k, v in overall.items() if isinstance(v, float)
     ))
     print(f"prediction folder: {out_dir}")
+    return out_dir
+
+
+def evalloss(config: Path, data: Path, adapter: Path | None, extra: list[str]) -> Path:
+    out_dir = RUNS_DIR / f"evalloss-{_source_tag(config, adapter)}-{_timestamp()}"
+    _record_inputs(out_dir, config, data)
+    overrides = {**_data_overrides(out_dir, data), "do_train": "false", "do_eval": "true"}
+    if adapter is not None:
+        overrides["adapter_name_or_path"] = adapter
+    _llamafactory("train", config, overrides, extra, out_dir)  # do_eval runs through `train`
+    results = out_dir / "eval_results.json"
+    if results.is_file():
+        print(f"eval_loss: {json.loads(results.read_text(encoding='utf-8'))['eval_loss']:.4f}")
+    print(f"evalloss folder: {out_dir}")
     return out_dir
 
 
@@ -132,15 +160,16 @@ def export(config: Path, adapter: Path, out: Path | None, extra: list[str]) -> P
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("train", "predict", "export"):
+    for name in ("train", "predict", "evalloss", "export"):
         p = sub.add_parser(name)
         p.add_argument("config", type=Path)
-        if name in ("train", "predict"):
+        if name in ("train", "predict", "evalloss"):
             p.add_argument("--data", type=Path, required=True, help="output folder of llmtrain.prepare")
         if name == "train":
             p.add_argument("--resume", type=Path, help="existing run folder to continue")
+        if name in ("predict", "evalloss"):
+            p.add_argument("--adapter", type=Path, help="training run folder (its best adapter) or a checkpoint-N in it")
         if name == "predict":
-            p.add_argument("--adapter", type=Path, help="run folder whose final adapter to load")
             p.add_argument("--no-semantic", action="store_true", help="skip the embedding-based semantic_similarity")
         if name == "export":
             p.add_argument("--adapter", type=Path, required=True)
@@ -154,6 +183,8 @@ def main(argv=None) -> None:
         train(args.config, args.data, args.resume, extra)
     elif args.command == "predict":
         predict(args.config, args.data, args.adapter, extra, args.no_semantic)
+    elif args.command == "evalloss":
+        evalloss(args.config, args.data, args.adapter, extra)
     else:
         export(args.config, args.adapter, args.out, extra)
 
