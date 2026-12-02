@@ -83,6 +83,12 @@ def _data_overrides(output_dir: Path, data: Path) -> dict:
 WANDB_PROJECT = "llmtrain"
 
 
+def _data_source(data: Path) -> dict | None:
+    """The {"dataset", "revision"} llmtrain.prepare recorded in the data folder's manifest."""
+    manifest = data / "manifest.json"
+    return json.loads(manifest.read_text(encoding="utf-8")).get("source") if manifest.is_file() else None
+
+
 def train(config: Path, data: Path, resume: Path | None, extra: list[str]) -> Path:
     run_dir = resume or RUNS_DIR / f"{_model_tag(config)}-{_timestamp()}"
     if resume is not None and not resume.is_dir():
@@ -92,6 +98,10 @@ def train(config: Path, data: Path, resume: Path | None, extra: list[str]) -> Pa
     # in that folder (not ./wandb in the repo). Both are ignored when W&B is not used.
     os.environ.setdefault("WANDB_PROJECT", WANDB_PROJECT)
     os.environ["WANDB_DIR"] = str(run_dir)
+    # The dataset revision, so runs on different versions of the QA data can be told apart in W&B.
+    source = _data_source(data)
+    if source:
+        os.environ["WANDB_NOTES"] = f"data: {source.get('dataset')}@{source.get('revision')}"
     overrides = {**_data_overrides(run_dir, data), "run_name": run_dir.name}
     _llamafactory("train", config, overrides, extra, run_dir)
     print(f"run folder: {run_dir}")

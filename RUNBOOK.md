@@ -142,6 +142,8 @@ wandb login   # 貼上 https://wandb.ai/authorize 的 API key；存在 ~/.netrc�
 ```
 
 - W&B 的專案是 `llmtrain`，每次訓練的名稱就是 run 資料夾的名稱。要換專案，送出前設定 `export WANDB_PROJECT=<名稱>`。
+- entity（W&B 的帳號或團隊）不寫在 repo 裡：沒設定時用 `wandb login` 帳號的預設 entity。要記到團隊下，在 `~/.bashrc` 加上 `export WANDB_ENTITY=<團隊名稱>`。
+- 每個 run 的 Notes 會寫上資料集和版本（取自資料夾的 `manifest.json`），config 裡有 LLaMA-Factory 的全部參數。
 - W&B 的本機檔案寫在 run 資料夾裡。
 - 不想用 W&B 時，在指令後面加上 `report_to=none`。`evalloss` 一律不送 W&B。
 

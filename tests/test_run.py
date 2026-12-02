@@ -46,6 +46,19 @@ def test_train_names_the_wandb_run_after_its_folder_and_keeps_wandb_files_there(
     assert run.os.environ["WANDB_PROJECT"] == "llmtrain" and run.os.environ["WANDB_DIR"] == str(run_dir)
 
 
+def test_train_records_the_dataset_revision_in_the_wandb_notes(tmp_path, monkeypatch):
+    monkeypatch.setattr(run, "RUNS_DIR", tmp_path / "runs")
+    monkeypatch.delenv("WANDB_NOTES", raising=False)
+    monkeypatch.setattr(run, "_llamafactory", lambda *a: None)
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "manifest.json").write_text(json.dumps({"source": {"dataset": "u/qa", "revision": "2444b4d"}}), encoding="utf-8")
+
+    run.train(CONFIG, data, None, [])
+
+    assert run.os.environ["WANDB_NOTES"] == "data: u/qa@2444b4d"
+
+
 def test_evalloss_does_not_report_to_wandb(tmp_path, monkeypatch):
     monkeypatch.setattr(run, "RUNS_DIR", tmp_path)
     calls = []
