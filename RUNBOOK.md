@@ -155,6 +155,24 @@ wandb login   # 貼上 https://wandb.ai/authorize 的 API key；存在 ~/.netrc�
 
 調整後的參數會記錄在 run 資料夾的 `commands.txt`。
 
+**`key=value` 的值照 YAML 解讀：** LLaMA-Factory 用 OmegaConf 讀命令列的覆寫值，`no`、`yes`、`off`、`on` 會變成布林值。要傳字串就加引號，例如 `eval_strategy=\"no\"`（放在 `bash -c '...'` 裡時就這樣寫）。2026-12-02 的 batch 測試（513195）就是因為 `eval_strategy=no` 被讀成 False 而失敗。
+
+**checkpoint 存在哪裡、哪些可以刪：** 每個 checkpoint 是 run 資料夾裡的 `checkpoint-<步數>/`；run 資料夾本身（`runs/gemma-4-E4B-it-<日期時間>/`）另外存一份訓練結束時採用的 adapter。每個 checkpoint 裡有：
+
+| 檔案 | 用途 | 訓練完成後 |
+|---|---|---|
+| `adapter_model.safetensors`、`adapter_config.json` | LoRA 權重本身，`sweep`、`predict --adapter`、`export` 都只用這兩個 | 保留 |
+| `optimizer.pt` | AdamW 的狀態，約是權重的兩倍大，checkpoint 裡最大的檔案 | 只有 `--resume` 接續訓練才需要，可以刪 |
+| `scheduler.pt`、`rng_state.pth`、`training_args.bin` | 接續訓練用 | 可以刪 |
+| `trainer_state.json` | 到這一步為止的 loss 紀錄 | 保留（很小） |
+| tokenizer 和 processor 的檔案 | 每個 checkpoint 都存一份相同的 | 可以刪，載入時用基礎模型的 |
+
+訓練確定不再接續之後，可以這樣清掉接續訓練用的檔案（先用 `du -sh runs/<run>/checkpoint-*` 看大小）：
+
+```bash
+rm runs/<run>/checkpoint-*/{optimizer.pt,scheduler.pt,rng_state.pth}
+```
+
 ## 6. 評估微調後的模型
 
 ```bash
