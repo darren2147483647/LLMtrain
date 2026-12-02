@@ -492,3 +492,23 @@ adapter：`runs/gemma-4-E4B-it-20261129-173830/checkpoint-2382`（epoch 3 結束
 - 找不到訓練集的 meta 檔時，這一項是 null，並印出警告。
 
 **驗證：** 本機 60 個測試通過（新增 5 個）。基準和微調模型的分數要等國網恢復後重新評分，才能填進報告。
+
+## 2026-12-02：ROUGE 改用 jieba 的繁體詞典 `dict.txt.big`
+
+**原因：** jieba 的預設詞典以簡體語料為主，繁體詞常被切錯。jieba 官方沒有另外的繁中版本，只提供「支持繁体分词更好的词典文件」`dict.txt.big`（README 的「其他词典」）。使用者決定：官方有就用官方的。
+
+**比較（同一句）：**
+- 「才更名為現在的」：預設詞典切成「為現/在」，`dict.txt.big` 切成「為/現在」；
+- 「豬籠草」：預設詞典切成「豬籠/草」，`dict.txt.big` 是一個詞；
+- 「之後」「為主」：預設詞典拆成兩個字，`dict.txt.big` 是一個詞。
+
+**做法（`scoring.py`）：**
+- pip 的 jieba 只附預設詞典，所以第一次評分時從 jieba 的 GitHub 下載 `dict.txt.big`，網址固定在 commit `67fa2e3`，sha256 不符就報錯，存到 `~/.cache/llmtrain/`；
+- 用獨立的 `jieba.Tokenizer`，不改 jieba 的全域詞典；
+- 測試用 jieba 預設詞典（`tests/conftest.py`），不需要網路；下載和 hash 檢查另外測。
+
+**影響：**
+- ROUGE 不再和 LLaMA-Factory 的 `predict_results.json` 一致，只剩 BLEU-4 可以交叉驗證；
+- 第一輪的 ROUGE（包括 513177 的重新評分，它用的是改動之前的程式）是預設詞典算的，不能和之後的 ROUGE 直接比較。
+
+**驗證：** 本機 69 個測試通過（新增 3 個）；實際下載一次，大小 8,583,143 bytes，hash 相符。

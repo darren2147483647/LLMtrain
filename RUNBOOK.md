@@ -169,14 +169,16 @@ python -m llmtrain.run predict configs/predict_gemma4_e4b.yaml --data data/mmqa 
 |---|---|---|
 | `char_f1` | 預測與參考答案的字元級 F1，不管順序；回答成簡體字也會被扣分 | 高於基準 |
 | `bleu_4` | 以字元計算的 BLEU-4，考慮順序 | 高於基準 |
-| `rouge_1` / `rouge_2` / `rouge_l` | 以 jieba 斷詞計算的 ROUGE F 值；`rouge_l` 看最長的共同子序列 | 高於基準 |
+| `rouge_1` / `rouge_2` / `rouge_l` | 以 jieba 斷詞計算的 ROUGE F 值，用 jieba 官方對繁體支援較好的詞典 `dict.txt.big`；`rouge_l` 看最長的共同子序列 | 高於基準 |
 | `tfidf_cosine` | 逐字的 TF-IDF 向量 cosine，IDF 固定用訓練集的參考答案（`mmqa_train.meta.jsonl`）。會壓低答案裡常見的字，包括「有」「沒」和拒答句，所以這類錯誤扣分較少。僅供參考 | 高於基準 |
 | `semantic_similarity` | 預測和參考答案的 embedding cosine（`intfloat/multilingual-e5-large`）；唯一能認出同義改寫的指標，但對數字錯誤或否定不敏感。數值集中在約 0.7～1.0，只適合拿來比較 | 高於基準 |
 | `answer_short_recall` | 參考要點（`answer_short`）的字元有多少出現在預測中 | 高於基準 |
 | `refusal_rate_unanswerable` | 無法回答題中，模型拒答的比例 | 越高越好 |
 | `false_refusal_rate_answerable` | 可回答題中，模型誤拒答的比例 | 越低越好 |
 
-BLEU 和 ROUGE 的算法和 LLaMA-Factory 相同，所以 `overall` 的數字應該和 run 資料夾裡的 `predict_results.json` 一致。不同的是，`predict_results.json` 用 0～100 表示，而且沒有拆組別。
+BLEU 的算法和 LLaMA-Factory 相同，所以 `overall` 的 `bleu_4` 應該和 run 資料夾裡 `predict_results.json` 的 BLEU-4 一致（那裡用 0～100 表示，而且沒有拆組別）。ROUGE 不再一致：LLaMA-Factory 用 jieba 預設的詞典（以簡體語料為主），我們從 2026-12-02 起改用 `dict.txt.big`。
+
+**jieba 詞典：** 第一次評分時會從 jieba 的 GitHub（固定的 commit）下載 `dict.txt.big`（約 8.6 MB）到 `~/.cache/llmtrain/`，檢查 sha256 後才使用，之後直接讀快取。計算節點連不上 GitHub 時評分會失敗，但預測檔已經寫好，之後可以用 `llmtrain.scoring` 或 `llmtrain.rescore` 重新評分。
 
 `metrics.json` 裡還有依組別（`by_group`：A / B / AB）和題型（`by_qtype`）拆開的指標。
 

@@ -4,9 +4,10 @@ Each metric is reported on its own, never folded into a combined score, so a str
 cannot hide a weakness in another:
 
 - char_f1: character overlap, order ignored; also penalises Simplified-Chinese answers.
-- bleu_4, rouge_1 / rouge_2 / rouge_l: n-gram overlap, which rewards word order. Computed as
-  LLaMA-Factory computes them (BLEU on characters, ROUGE on jieba words) but on a 0-1 scale
-  instead of its 0-100, so overall values can be checked against its predict_results.json.
+- bleu_4, rouge_1 / rouge_2 / rouge_l: n-gram overlap, which rewards word order. BLEU on
+  characters, as LLaMA-Factory computes it (on 0-1 instead of its 0-100, so it can be checked
+  against predict_results.json). ROUGE on jieba words, segmented with jieba's dictionary for
+  Traditional Chinese (dict.txt.big, downloaded once) instead of LLaMA-Factory's default one.
 - semantic_similarity: cosine of sentence embeddings, the only metric that credits paraphrases.
   It barely notices a wrong number or a negation, so read it next to the others.
 - tfidf_cosine: cosine of character TF-IDF vectors, for reference only. Its IDF comes from the
@@ -26,6 +27,7 @@ Usage:
 """
 
 import argparse
+import functools
 import json
 import logging
 import math
@@ -93,14 +95,48 @@ def is_refusal(prediction: str) -> bool:
     return bool(REFUSAL_OPENING.search(prediction))
 
 
-def ngram_scores(prediction: str, reference: str) -> dict:
-    """BLEU-4 and ROUGE-1/2/L F as LLaMA-Factory's ComputeSimilarity computes them, on 0-1."""
+# jieba's own dictionary for Traditional Chinese ("支持繁体分词更好的词典文件", its README); pip's jieba
+# ships only the default, Simplified-based dict.txt. Pinned to a commit and checked by hash.
+JIEBA_DICT_URL = "https://raw.githubusercontent.com/fxsjy/jieba/67fa2e36e72f69d9134b8a1037b83fbb070b9775/extra_dict/dict.txt.big"
+JIEBA_DICT_SHA256 = "b16011275c42955ccd81fc1adecc93a59dbb7926af69d93fc95d4943d40f6aad"
+JIEBA_DICT_PATH = Path.home() / ".cache" / "llmtrain" / "jieba-dict.txt.big"
+
+
+def _fetch_jieba_dict(path: Path = JIEBA_DICT_PATH) -> Path:
+    """The Traditional-Chinese jieba dictionary, downloaded once and verified by hash."""
+    import hashlib
+    import urllib.request
+
+    if not path.is_file():
+        data = urllib.request.urlopen(JIEBA_DICT_URL, timeout=120).read()
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != JIEBA_DICT_SHA256:
+            raise RuntimeError(f"{JIEBA_DICT_URL} has sha256 {digest}, expected {JIEBA_DICT_SHA256}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".part")
+        tmp.write_bytes(data)
+        tmp.replace(path)
+    return path
+
+
+@functools.lru_cache(maxsize=1)
+def _segmenter():
+    """A jieba tokenizer on the Traditional-Chinese dictionary, separate from jieba's global one."""
     import jieba
+
+    jieba.setLogLevel(logging.WARNING)
+    return jieba.Tokenizer(dictionary=str(_fetch_jieba_dict()))
+
+
+def ngram_scores(prediction: str, reference: str) -> dict:
+    """BLEU-4 and ROUGE-1/2/L F on 0-1. BLEU is computed as LLaMA-Factory's ComputeSimilarity
+    computes it; ROUGE segments with jieba's Traditional-Chinese dictionary (dict.txt.big),
+    where LLaMA-Factory uses jieba's default one, so only BLEU still matches its numbers."""
     from nltk.translate.bleu_score import SmoothingFunction, sentence_bleu
     from rouge_chinese import Rouge
 
-    jieba.setLogLevel(logging.WARNING)
-    hypothesis, ref_words = list(jieba.cut(prediction)), list(jieba.cut(reference))
+    segment = _segmenter().cut
+    hypothesis, ref_words = list(segment(prediction)), list(segment(reference))
     if not " ".join(hypothesis).split() or not " ".join(ref_words).split():
         rouge = {"rouge-1": 0.0, "rouge-2": 0.0, "rouge-l": 0.0}
     else:

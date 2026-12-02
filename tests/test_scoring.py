@@ -107,6 +107,58 @@ def test_bleu_and_rouge_score_an_empty_or_punctuation_only_prediction_near_zero(
     assert stop["bleu_4"] < 0.01 and 0.0 < stop["rouge_1"] < 0.5 and stop["rouge_2"] == 0.0
 
 
+def test_rouge_segments_with_the_scoring_segmenter(monkeypatch):
+    import llmtrain.scoring as scoring
+
+    class Segmenter:
+        def __init__(self):
+            self.texts = []
+
+        def cut(self, text):
+            self.texts.append(text)
+            return list(text)
+
+    segmenter = Segmenter()
+    monkeypatch.setattr(scoring, "_segmenter", lambda: segmenter)
+    scoring.ngram_scores("是貝爾。", "是貝爾發明的。")
+    assert segmenter.texts == ["是貝爾。", "是貝爾發明的。"]
+
+
+def test_jieba_dictionary_is_downloaded_once_and_checked_by_hash(tmp_path, monkeypatch):
+    import hashlib
+
+    import llmtrain.scoring as scoring
+
+    data = "現在 3 t\n".encode("utf-8")
+    calls = []
+
+    class Response:
+        def read(self):
+            return data
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda url, timeout: calls.append(url) or Response())
+    monkeypatch.setattr(scoring, "JIEBA_DICT_SHA256", hashlib.sha256(data).hexdigest())
+    path = tmp_path / "cache" / "dict.txt.big"
+
+    assert scoring._fetch_jieba_dict(path).read_bytes() == data
+    scoring._fetch_jieba_dict(path)
+    assert calls == [scoring.JIEBA_DICT_URL]  # the second call reads the cached file
+
+
+def test_jieba_dictionary_with_the_wrong_hash_is_refused(tmp_path, monkeypatch):
+    import llmtrain.scoring as scoring
+
+    class Response:
+        def read(self):
+            return b"tampered"
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda url, timeout: Response())
+    path = tmp_path / "dict.txt.big"
+    with pytest.raises(RuntimeError, match="expected"):
+        scoring._fetch_jieba_dict(path)
+    assert not path.exists()
+
+
 class FakeEmbedder:
     """Maps each known text to a fixed vector and records how it was called."""
 
