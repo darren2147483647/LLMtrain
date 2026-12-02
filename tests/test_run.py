@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 import llmtrain.run as run
 
 CONFIG = Path("configs/train_gemma4_e4b_qlora.yaml")
@@ -74,3 +76,58 @@ def test_evalloss_without_an_adapter_measures_the_untrained_model(tmp_path, monk
     out = run.evalloss(CONFIG, tmp_path / "data", None, [])
     assert "adapter_name_or_path" not in calls[0]
     assert out.name.startswith("evalloss-gemma-4-E4B-it-base-")
+
+
+def test_sweep_predicts_with_the_base_model_and_every_checkpoint_in_step_order(tmp_path, monkeypatch):
+    import llmtrain.judge as judge
+
+    monkeypatch.setattr(run, "RUNS_DIR", tmp_path / "runs")
+    train_run = tmp_path / "runs" / "gemma-4-E4B-it-x"
+    for step in (200, 1000, 400):
+        (train_run / f"checkpoint-{step}").mkdir(parents=True)
+    (train_run / "trainer_state.json").write_text(json.dumps({"log_history": [
+        {"step": 10, "loss": 1.8}, {"step": 200, "eval_loss": 0.6}]}), encoding="utf-8")
+    calls, judged = [], []
+
+    def fake_predict(config, data, adapter, extra):
+        calls.append((adapter, extra))
+        out = tmp_path / "runs" / f"predict-{len(calls)}"
+        out.mkdir()
+        (out / "metrics.json").write_text(json.dumps({"overall": {"char_f1": 0.1 * len(calls)}}), encoding="utf-8")
+        return out
+
+    def fake_judge_file(predictions, meta, generate):
+        judged.append((predictions.parent.name, meta.name))
+        (predictions.parent / "judge").mkdir()
+        (predictions.parent / "judge" / "judge_metrics.json").write_text(json.dumps({"overall": {"judge_score": 0.5}}), encoding="utf-8")
+
+    monkeypatch.setattr(run, "predict", fake_predict)
+    monkeypatch.setattr(judge, "load_generator", lambda: "generator")
+    monkeypatch.setattr(judge, "judge_file", fake_judge_file)
+    monkeypatch.setattr(run, "plot_sweep", lambda rows, history, path: None)
+
+    out = run.sweep(Path("configs/predict_gemma4_e4b.yaml"), tmp_path / "data", train_run, [], batch=8)
+
+    assert [a.name if a else None for a, _ in calls] == [None, "checkpoint-200", "checkpoint-400", "checkpoint-1000"]
+    assert calls[0][1] == ["eval_dataset=mmqa_val", "per_device_eval_batch_size=8"]
+    assert judged == [(f"predict-{i}", "mmqa_val.meta.jsonl") for i in range(1, 5)]
+    summary = json.loads((out / "sweep.json").read_text(encoding="utf-8"))
+    assert [p["step"] for p in summary["points"]] == [0, 200, 400, 1000]
+    assert summary["points"][1]["metrics"]["char_f1"] == pytest.approx(0.2)
+    assert summary["points"][1]["judge"]["judge_score"] == 0.5
+    assert summary["log_history"][1]["eval_loss"] == 0.6
+
+
+def test_sweep_needs_checkpoints(tmp_path, monkeypatch):
+    monkeypatch.setattr(run, "RUNS_DIR", tmp_path / "runs")
+    (tmp_path / "empty").mkdir()
+    with pytest.raises(SystemExit, match="no checkpoint"):
+        run.sweep(Path("configs/predict_gemma4_e4b.yaml"), tmp_path / "data", tmp_path / "empty", [])
+
+
+def test_plot_sweep_draws_metrics_and_losses(tmp_path):
+    pytest.importorskip("matplotlib")
+    rows = [{"step": 0, "metrics": {"char_f1": 0.5}, "judge": {"judge_score": 0.4}},
+            {"step": 200, "metrics": {"char_f1": 0.7}, "judge": None}]
+    run.plot_sweep(rows, [{"step": 10, "loss": 1.0}, {"step": 200, "eval_loss": 0.5}], tmp_path / "s.png")
+    assert (tmp_path / "s.png").stat().st_size > 0

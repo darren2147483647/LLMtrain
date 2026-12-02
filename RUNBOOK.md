@@ -211,6 +211,28 @@ sbatch swork.sh python -m llmtrain.rescore --meta data/mmqa/mmqa_test.meta.jsonl
 python -m llmtrain.run evalloss configs/train_gemma4_e4b_qlora.yaml --data data/mmqa [--adapter runs/<run>/checkpoint-N]
 ```
 
+**評估每個 checkpoint 並畫圖（sweep）：** 訓練會保留每一個 checkpoint（總步數的每 10% 一個）。`sweep` 用評估集的題目，讓第 0 步（未微調的模型）和每個 checkpoint 各產生一次答案、算全部指標，再交給 LLM 裁判判定，最後畫出指標對訓練步數的圖：
+
+```bash
+sbatch swork.sh python -m llmtrain.run sweep configs/predict_gemma4_e4b.yaml --data data/mmqa --run runs/<run 資料夾>
+```
+
+- 輸出在 `runs/sweep-<run>-<日期時間>/`：`sweep.json`（每個點的指標、裁判分數，以及訓練時的 loss 紀錄）和 `sweep.png`（上：各指標對步數；下：每次紀錄的訓練 loss 和 eval_loss）。
+- 每個點的預測照常放在各自的 `runs/predict-...` 資料夾，裁判的逐題判定在其中的 `judge/`。
+- `--batch 16`（預設）一次產生 16 題的答案，比一次 1 題快很多；左側補齊（left padding）可能讓 greedy 的結果和一次 1 題時略有不同，所以同一張圖裡的點都用同一個 batch 大小。
+- `--no-judge` 不跑裁判；`--split test` 改用測試集（挑選 checkpoint 時不要用）。
+
+**LLM 裁判：** `llmtrain.judge` 用 `openai/gpt-oss-20b`，讀題目、參考答案和模型的回答，判定「正確／部分正確／錯誤」並寫一句理由。`judge_score` 是正確 1 分、部分正確 0.5 分、錯誤 0 分的平均。也可以單獨對任何預測檔執行，模型只載入一次：
+
+```bash
+sbatch swork.sh python -m llmtrain.judge --meta data/mmqa/mmqa_val.meta.jsonl     --predictions runs/<預測資料夾 A>/generated_predictions.jsonl runs/<預測資料夾 B>/generated_predictions.jsonl
+```
+
+- 第一次執行會下載約 13 GB 的模型到 Hugging Face 快取（家目錄的上限是 100 GB）。
+- 我們的 torch 2.6 附的 Triton 比 3.4 舊，transformers 會把它的 MXFP4 權重還原成 bf16 再載入，約佔 42 GB GPU 記憶體。
+- 裁判看不到圖片和原始文件，只判斷回答和參考答案的意思是否相符。
+- 2026-12-02 之前準備的資料，meta 裡沒有 `question`，裁判會從預測檔的 prompt 取出題目。
+
 ## 7. 匯出完整模型
 
 ```bash

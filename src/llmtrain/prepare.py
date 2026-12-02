@@ -143,6 +143,7 @@ def _metadata(group: str, row: dict) -> dict:
         "group": group,
         "doc_id": row["doc_id"],
         "qtype": row["qtype"],
+        "question": row["query"],  # for the LLM judge, which reads question, reference and answer
         "answer": row["answer"],
         "answer_short": row["answer_short"],
         "evidence": row["evidence"],

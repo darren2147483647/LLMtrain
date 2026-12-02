@@ -134,6 +134,8 @@ def test_metadata_file_lines_up_with_each_split_for_evaluation(tmp_path):
             assert str(meta["doc_id"]) == doc_of(record)
             assert meta["group"] == "A"
             assert meta["answer"] == record["messages"][2]["content"]
+            assert meta["question"].startswith(f"doc{meta['doc_id']}-q")  # the row's query
+            assert record["messages"][1]["content"].endswith(f"問題：{meta['question']}")
             if meta["qtype"] == "unanswerable":
                 unanswerable_seen += 1
                 assert meta["answer_short"] == ""

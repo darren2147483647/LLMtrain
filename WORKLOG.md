@@ -512,3 +512,29 @@ adapter：`runs/gemma-4-E4B-it-20261129-173830/checkpoint-2382`（epoch 3 結束
 - 第一輪的 ROUGE（包括 513177 的重新評分，它用的是改動之前的程式）是預設詞典算的，不能和之後的 ROUGE 直接比較。
 
 **驗證：** 本機 69 個測試通過（新增 3 個）；實際下載一次，大小 8,583,143 bytes，hash 相符。
+
+## 2026-12-02：第二輪訓練的準備：W&B、LLM 裁判、checkpoint sweep
+
+使用者要求重新訓練一次，解決第一輪報告留下的問題（loss 曲線點太少、多數指標分不出好壞、結巴用簡中詞典、不確定該用哪個 checkpoint、無法證明過擬合、batch 太小、沒有範例）。QA 組也更新了資料集，第二輪改用新版本。計畫寫在第二輪報告（Claude Docs）。
+
+**W&B（`0fdf852`、`2870f22`）：** 訓練設定改成 `report_to: wandb`。專案 `llmtrain`，run 名稱就是 run 資料夾名稱，Notes 寫資料集版本，本機檔案寫在 run 資料夾。entity 不進 repo（公開）。`evalloss` 不送 W&B。
+
+**batch 探測（#21，工作 513195）：** 試 8、16、32 筆、不累積梯度，各 30 步。送出時工作站還沒 pull W&B，所以這次只看 log。使用者說明：權重更新次數變少不是問題，之後資料會更多。
+
+**LLM 裁判：從 gpt-oss-120b 改成 gpt-oss-20b。**
+- 原本選 120b（不是 Gemma 家族，也不是產生參考答案的 Claude；參考答案由 `claude-haiku-5-5` 產生，資料集的 `model` 欄位）。
+- 120b 用不了，有兩個原因：
+  - 家目錄 100 GB 只剩 52 GB，權重約 65 GB 放不下；
+  - transformers 5.5 的 MXFP4 需要 Triton ≥ 3.4 和 `kernels` 套件，否則還原成 bf16（`quantizer_mxfp4.py`）。torch 2.6 附的 Triton 比 3.4 舊，120b 的 bf16 約 234 GB，一張 H100 放不下。
+- 20b：權重約 13 GB，bf16 約 42 GB，H100 放得下，不用改訓練環境；選擇理由（不同家族）不變。
+- 判定「正確／部分正確／錯誤」＋一句理由，`judge_score` = 1 / 0.5 / 0 的平均；無法解析的輸出記為 invalid，不列入平均。推理程度設為 low，greedy。
+- 裁判只看文字（使用者同意：只要能比較兩句話的意思）。
+- 準確度未知，要先人工標約 50 題校準。
+
+**meta 加上 `question`：** 裁判需要題目原文；舊資料沒有這個欄位時，從 prompt 的「問題：」之後取出。
+
+**`run.py sweep`：** 第 0 步（未微調）和每個 checkpoint 都在評估集上產生答案（`per_device_eval_batch_size` 預設 16）、評分、裁判判定，輸出 `sweep.json` 和 `sweep.png`（指標對步數；訓練 loss 每次紀錄＋eval_loss）。embedding 模型在同一個程序裡只載入一次。
+
+**訓練設定：** `logging_steps: 1`；`eval_on_start: true`（第 0 步的 eval_loss）；`save_steps` 和 `eval_steps` 改成 0.1（總步數的 10%，不論 batch 都是 10 個點）；不再限制保留的 checkpoint 數；`per_device_eval_batch_size: 8`（只算 loss，不產生答案，所以不影響 greedy 的結果）。batch 和學習率等 513195 的結果再定。
+
+**驗證：** 本機 81 個測試通過（2 個 skipped：需要 torch / matplotlib）。真正的裁判模型、batch 產生答案和 `eval_on_start` 都還沒在 Nano5 上跑過。
