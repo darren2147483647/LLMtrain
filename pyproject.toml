@@ -51,6 +51,8 @@ dependencies = [
     "sse-starlette",
     # --- used by this project ---
     "huggingface_hub",
+    # report_to: wandb in the training config (training progress and GPU use)
+    "wandb",
     # QLoRA (quantization_bit: 4); same range as LLaMA-Factory requirements/bitsandbytes.txt
     "bitsandbytes>=0.39.0",
     # LLaMA-Factory refuses predict_with_generate without these (hparams/parser.py,

@@ -133,6 +133,18 @@ python -m llmtrain.run train configs/train_gemma4_e4b_qlora.yaml --data data/mmq
 - 中斷後用 `--resume runs/gemma-4-E4B-it-<日期時間>` 繼續訓練。
 - `plot_loss: true` 會在 run 資料夾中產生 loss 曲線圖。
 
+**用 W&B 監控：** 設定檔是 `report_to: wandb`，loss、學習率和 GPU 使用率、記憶體、功耗都會即時傳到 W&B，可以從網頁看訓練有沒有讓 GPU 滿載。第一次使用前，在登入節點上做一次：
+
+```bash
+conda activate llmtrain
+pip install wandb
+wandb login   # 貼上 https://wandb.ai/authorize 的 API key；存在 ~/.netrc，不要放進 repo
+```
+
+- W&B 的專案是 `llmtrain`，每次訓練的名稱就是 run 資料夾的名稱。要換專案，送出前設定 `export WANDB_PROJECT=<名稱>`。
+- W&B 的本機檔案寫在 run 資料夾裡。
+- 不想用 W&B 時，在指令後面加上 `report_to=none`。`evalloss` 一律不送 W&B。
+
 **VRAM 不夠時**，依序嘗試以下調整。可以直接改設定檔，也可以在指令後面加上 `key=value` 臨時覆寫：
 
 1. 調低 `image_max_pixels`，例如 `image_max_pixels=262144`；

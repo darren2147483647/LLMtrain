@@ -33,6 +33,27 @@ def test_evalloss_evaluates_without_training_and_reads_back_the_loss(tmp_path, m
     assert "eval_loss: 1.2346" in capsys.readouterr().out
 
 
+def test_train_names_the_wandb_run_after_its_folder_and_keeps_wandb_files_there(tmp_path, monkeypatch):
+    monkeypatch.setattr(run, "RUNS_DIR", tmp_path)
+    monkeypatch.delenv("WANDB_PROJECT", raising=False)
+    monkeypatch.delenv("WANDB_DIR", raising=False)
+    calls = []
+    monkeypatch.setattr(run, "_llamafactory", lambda c, cfg, overrides, e, d: calls.append(overrides))
+
+    run_dir = run.train(CONFIG, tmp_path / "data", None, [])
+
+    assert calls[0]["run_name"] == run_dir.name
+    assert run.os.environ["WANDB_PROJECT"] == "llmtrain" and run.os.environ["WANDB_DIR"] == str(run_dir)
+
+
+def test_evalloss_does_not_report_to_wandb(tmp_path, monkeypatch):
+    monkeypatch.setattr(run, "RUNS_DIR", tmp_path)
+    calls = []
+    monkeypatch.setattr(run, "_llamafactory", lambda c, cfg, overrides, e, d: calls.append(overrides))
+    run.evalloss(CONFIG, tmp_path / "data", None, [])
+    assert calls[0]["report_to"] == "none"
+
+
 def test_evalloss_without_an_adapter_measures_the_untrained_model(tmp_path, monkeypatch):
     monkeypatch.setattr(run, "RUNS_DIR", tmp_path)
     calls = []

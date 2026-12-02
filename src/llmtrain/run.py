@@ -23,6 +23,7 @@ Extra key=value arguments are passed to llamafactory-cli and override the config
 
 import argparse
 import json
+import os
 import re
 import shlex
 import shutil
@@ -79,12 +80,19 @@ def _data_overrides(output_dir: Path, data: Path) -> dict:
     return {"output_dir": output_dir, "dataset_dir": data, "media_dir": data}
 
 
+WANDB_PROJECT = "llmtrain"
+
+
 def train(config: Path, data: Path, resume: Path | None, extra: list[str]) -> Path:
     run_dir = resume or RUNS_DIR / f"{_model_tag(config)}-{_timestamp()}"
     if resume is not None and not resume.is_dir():
         raise SystemExit(f"--resume: {resume} is not a run folder")
     _record_inputs(run_dir, config, data)
-    overrides = _data_overrides(run_dir, data)
+    # With report_to: wandb, the W&B run carries the run folder's name and keeps its local files
+    # in that folder (not ./wandb in the repo). Both are ignored when W&B is not used.
+    os.environ.setdefault("WANDB_PROJECT", WANDB_PROJECT)
+    os.environ["WANDB_DIR"] = str(run_dir)
+    overrides = {**_data_overrides(run_dir, data), "run_name": run_dir.name}
     _llamafactory("train", config, overrides, extra, run_dir)
     print(f"run folder: {run_dir}")
     return run_dir
@@ -127,7 +135,8 @@ def predict(config: Path, data: Path, adapter: Path | None, extra: list[str], no
 def evalloss(config: Path, data: Path, adapter: Path | None, extra: list[str]) -> Path:
     out_dir = RUNS_DIR / f"evalloss-{_source_tag(config, adapter)}-{_timestamp()}"
     _record_inputs(out_dir, config, data)
-    overrides = {**_data_overrides(out_dir, data), "do_train": "false", "do_eval": "true"}
+    # report_to none: a loss measurement is not a training run to monitor in W&B.
+    overrides = {**_data_overrides(out_dir, data), "do_train": "false", "do_eval": "true", "report_to": "none"}
     if adapter is not None:
         overrides["adapter_name_or_path"] = adapter
     _llamafactory("train", config, overrides, extra, out_dir)  # do_eval runs through `train`

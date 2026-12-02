@@ -45,7 +45,9 @@ load_best_model_at_end: true
 metric_for_best_model: eval_loss
 greater_is_better: false
 plot_loss: true
-report_to: none
+report_to: wandb  # loss curves and GPU use (utilisation, memory) in W&B; needs `pip install wandb`
+                  # and `wandb login` once on the login node (RUNBOOK step 5). Project: llmtrain,
+                  # run name: the run folder's name. Use report_to=none on the command line to skip.
 # overwrite_output_dir stays false so `llmtrain.run train --resume <run>` continues.
 
 ### train
