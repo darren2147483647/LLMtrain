@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from llmtrain.scoring import evaluate_files, is_refusal, score
+from llmtrain.scoring import evaluate_files, idf_weights, is_refusal, score, tfidf_cosine
 
 
 def sample(prediction, answer="是貝爾發明的。", answer_short="貝爾", qtype="fact", group="A"):
@@ -135,6 +135,28 @@ def test_semantic_similarity_is_none_without_an_embedder():
     assert score([sample("是貝爾。")])["overall"]["semantic_similarity"] is None
 
 
+def test_tfidf_cosine_forgives_a_missing_common_character_more_than_a_rare_one():
+    # 有 is in 9 of 10 corpus answers, 電 and 話 in one: idf ≈ 1.10 vs ≈ 2.70.
+    idf = idf_weights(["是有"] * 9 + ["電話"])
+    drop_common = score([sample("電話", answer="有電話")], idf=idf)["overall"]
+    drop_rare = score([sample("有電", answer="有電話")], idf=idf)["overall"]
+
+    assert drop_common["char_f1"] == pytest.approx(drop_rare["char_f1"])  # char_f1 cannot tell them apart
+    assert drop_common["tfidf_cosine"] == pytest.approx(0.961, abs=1e-3)
+    assert drop_rare["tfidf_cosine"] == pytest.approx(0.733, abs=1e-3)
+
+
+def test_tfidf_cosine_is_one_for_the_same_characters_and_zero_for_none_shared():
+    idf = idf_weights(["是貝爾發明的", "電話"])
+    assert tfidf_cosine(" 是貝爾，發明的！", "是貝爾發明的。", idf) == pytest.approx(1.0)
+    assert tfidf_cosine("電話", "是貝爾發明的。", idf) == 0.0
+    assert tfidf_cosine("", "是貝爾發明的。", idf) == 0.0
+
+
+def test_tfidf_cosine_is_none_without_idf_weights():
+    assert score([sample("是貝爾。")])["overall"]["tfidf_cosine"] is None
+
+
 def write_jsonl(path, rows):
     path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
 
@@ -181,6 +203,22 @@ def test_evaluate_files_writes_every_metric_per_row_for_inspection(tmp_path):
     assert rows[0]["char_f1"] == pytest.approx(1.0) and rows[0]["semantic_similarity"] == pytest.approx(1.0)
     assert rows[1]["semantic_similarity"] == pytest.approx(0.0)
     assert {"bleu_4", "rouge_1", "rouge_2", "rouge_l", "answer_short_recall", "refusal"} <= set(rows[0])
+
+
+def test_evaluate_files_takes_tfidf_weights_from_the_training_split_next_to_the_meta(tmp_path):
+    train_answers = ["是有", "是有", "電話"]
+    write_jsonl(tmp_path / "mmqa_train.meta.jsonl", [meta_line(f"train-{i}", a) for i, a in enumerate(train_answers)])
+    result = evaluate(tmp_path, [pred_line("t-0", "電話")], [meta_line("t-0", "有電話")])
+
+    expected = tfidf_cosine("電話", "有電話", idf_weights(train_answers))  # not the scored split's IDF
+    assert result["overall"]["tfidf_cosine"] == pytest.approx(expected)
+    rows = [json.loads(line) for line in (tmp_path / "row_scores.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert rows[0]["tfidf_cosine"] == pytest.approx(expected)
+
+
+def test_evaluate_files_skips_tfidf_without_the_training_split(tmp_path):
+    result = evaluate(tmp_path, [pred_line("t-0", "a")], [meta_line("t-0", "a")])
+    assert result["overall"]["tfidf_cosine"] is None and result["overall"]["char_f1"] == pytest.approx(1.0)
 
 
 def test_mean_prediction_chars_shows_how_long_the_answers_are():

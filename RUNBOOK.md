@@ -156,6 +156,7 @@ python -m llmtrain.run predict configs/predict_gemma4_e4b.yaml --data data/mmqa 
 | `char_f1` | 預測與參考答案的字元級 F1，不管順序；回答成簡體字也會被扣分 | 高於基準 |
 | `bleu_4` | 以字元計算的 BLEU-4，考慮順序 | 高於基準 |
 | `rouge_1` / `rouge_2` / `rouge_l` | 以 jieba 斷詞計算的 ROUGE F 值；`rouge_l` 看最長的共同子序列 | 高於基準 |
+| `tfidf_cosine` | 逐字的 TF-IDF 向量 cosine，IDF 固定用訓練集的參考答案（`mmqa_train.meta.jsonl`）。會壓低答案裡常見的字，包括「有」「沒」和拒答句，所以這類錯誤扣分較少。僅供參考 | 高於基準 |
 | `semantic_similarity` | 預測和參考答案的 embedding cosine（`intfloat/multilingual-e5-large`）；唯一能認出同義改寫的指標，但對數字錯誤或否定不敏感。數值集中在約 0.7～1.0，只適合拿來比較 | 高於基準 |
 | `answer_short_recall` | 參考要點（`answer_short`）的字元有多少出現在預測中 | 高於基準 |
 | `refusal_rate_unanswerable` | 無法回答題中，模型拒答的比例 | 越高越好 |
@@ -171,7 +172,9 @@ BLEU 和 ROUGE 的算法和 LLaMA-Factory 相同，所以 `overall` 的數字應
 
 **semantic_similarity 的模型：** 第一次執行會下載約 2.2 GB。下載或載入失敗時，預測工作不會失敗，只是少了這一項，並印出 `warning: semantic_similarity skipped`。不需要這一項時，在指令後面加上 `--no-semantic`。
 
-**重新評分：** 想補上 `semantic_similarity`，或評分方式改了的時候，不需要重跑預測，只要重新評分。預測檔必須有 `id`：2026-11-29 之前跑的預測沒有 `id`，不能用現在的程式重新評分。這一步會用到 embedding 模型，所以也要用 `sbatch` 送出：
+**tfidf_cosine 的語料：** 評分時會讀取和 `--meta` 同一個資料夾裡的 `mmqa_train.meta.jsonl`。找不到時，這一項是 null，並印出 `warning: tfidf_cosine skipped`。
+
+**重新評分：** 想補上 `semantic_similarity` 或 `tfidf_cosine`，或評分方式改了的時候，不需要重跑預測，只要重新評分。預測檔必須有 `id`：2026-11-29 之前跑的預測沒有 `id`，不能用現在的程式重新評分。這一步會用到 embedding 模型，所以也要用 `sbatch` 送出：
 
 ```bash
 sbatch swork.sh python -m llmtrain.scoring --predictions runs/<預測資料夾>/generated_predictions.jsonl \

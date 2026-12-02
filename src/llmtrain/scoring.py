@@ -9,10 +9,15 @@ cannot hide a weakness in another:
   instead of its 0-100, so overall values can be checked against its predict_results.json.
 - semantic_similarity: cosine of sentence embeddings, the only metric that credits paraphrases.
   It barely notices a wrong number or a negation, so read it next to the others.
+- tfidf_cosine: cosine of character TF-IDF vectors, for reference only. Its IDF comes from the
+  training split's reference answers, so it is the same whichever split is scored. It discounts
+  characters common in the answers, which in this data include 「有」「沒」 and the refusal
+  phrase 「沒有提到」 (see WORKLOG 2026-12-02), so it under-weights exactly those mistakes.
 - answer_short_recall, refusal_rate_unanswerable, false_refusal_rate_answerable.
 
 The embedding model is passed in as `embed` (llmtrain.semantic loads the real one); without it
-semantic_similarity is None and nothing here needs a GPU.
+semantic_similarity is None and nothing here needs a GPU. Likewise `idf` (from idf_weights);
+without it tfidf_cosine is None.
 
 Usage:
 
@@ -32,6 +37,11 @@ from typing import Callable, Sequence
 
 # Maps a batch of texts to one embedding vector each.
 Embedder = Callable[[Sequence[str]], Sequence[Sequence[float]]]
+# Maps a character to its IDF weight.
+Idf = Callable[[str], float]
+
+# The split whose reference answers define the IDF weights; prepare() writes it next to the others.
+IDF_CORPUS_FILE = "mmqa_train.meta.jsonl"
 
 NGRAM_METRICS = ("bleu_4", "rouge_1", "rouge_2", "rouge_l")
 
@@ -108,11 +118,26 @@ def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
     return sum(x * y for x, y in zip(a, b)) / norm if norm else 0.0
 
 
+def idf_weights(documents: Sequence[str]) -> Idf:
+    """Smoothed character IDF over the documents, as scikit-learn's default computes it:
+    ln((1 + N) / (1 + df)) + 1, where df counts the documents containing the character. A
+    character no document contains gets the highest weight, ln(1 + N) + 1."""
+    df = Counter(ch for doc in documents for ch in set(_normalize(doc)))
+    n = len(documents)
+    return lambda ch: math.log((1 + n) / (1 + df[ch])) + 1
+
+
+def tfidf_cosine(prediction: str, reference: str, idf: Idf) -> float:
+    pred, ref = Counter(_normalize(prediction)), Counter(_normalize(reference))
+    chars = sorted(set(pred) | set(ref))
+    return _cosine([pred[c] * idf(c) for c in chars], [ref[c] * idf(c) for c in chars])
+
+
 def _mean(values: list) -> float | None:
     return sum(values) / len(values) if values else None
 
 
-def row_scores(samples: list[dict], embed: Embedder | None = None) -> list[dict]:
+def row_scores(samples: list[dict], embed: Embedder | None = None, idf: Idf | None = None) -> list[dict]:
     """Every metric for every sample; None where a metric does not apply to that row."""
     rows = []
     for s in samples:
@@ -120,6 +145,7 @@ def row_scores(samples: list[dict], embed: Embedder | None = None) -> list[dict]
         rows.append({
             "char_f1": char_f1(prediction, meta["answer"]),
             **ngram_scores(prediction, meta["answer"]),
+            "tfidf_cosine": tfidf_cosine(prediction, meta["answer"], idf) if idf is not None else None,
             "semantic_similarity": None,
             "answer_short_recall": (
                 answer_short_recall(prediction, meta["answer_short"]) if _normalize(meta["answer_short"]) else None
@@ -134,12 +160,12 @@ def row_scores(samples: list[dict], embed: Embedder | None = None) -> list[dict]
     return rows
 
 
-def score(samples: list[dict], embed: Embedder | None = None) -> dict:
+def score(samples: list[dict], embed: Embedder | None = None, idf: Idf | None = None) -> dict:
     """samples: [{"prediction": str, "meta": <line of a .meta.jsonl file>}]
 
     Returns metrics overall, per group (A / B / AB) and per qtype.
     """
-    return _aggregate(samples, row_scores(samples, embed))
+    return _aggregate(samples, row_scores(samples, embed, idf))
 
 
 def _aggregate(samples: list[dict], rows: list[dict]) -> dict:
@@ -167,6 +193,7 @@ def _metrics(pairs: list[tuple]) -> dict:
         "n": len(rows),
         "char_f1": _mean(present("char_f1")),
         **{name: _mean(present(name)) for name in NGRAM_METRICS},
+        "tfidf_cosine": _mean(present("tfidf_cosine")),
         "semantic_similarity": _mean(present("semantic_similarity")),
         "answer_short_recall": _mean(present("answer_short_recall")),
         "refusal_rate_unanswerable": _mean([r["refusal"] for r in unanswerable]),
@@ -214,12 +241,18 @@ def evaluate_files(
     metrics as JSON, plus every row's scores to row_scores.jsonl next to it (for finding, say,
     answers with high semantic similarity but low char_f1). Predictions and metadata are
     joined on "id". limit: the run's max_samples, if any — LLaMA-Factory then predicted only
-    the first `limit` rows, so only those metadata rows are expected."""
+    the first `limit` rows, so only those metadata rows are expected. tfidf_cosine takes its
+    IDF from the training split's answers (IDF_CORPUS_FILE next to meta_path) and is None if
+    that file is missing."""
     metas = _read_jsonl(meta_path)
     if limit is not None:
         metas = metas[:limit]
     samples = _join_on_id(_read_jsonl(predictions_path), metas)
-    rows = row_scores(samples, embed)
+    corpus = Path(meta_path).with_name(IDF_CORPUS_FILE)
+    idf = idf_weights([m["answer"] for m in _read_jsonl(corpus)]) if corpus.is_file() else None
+    if idf is None:
+        print(f"warning: tfidf_cosine skipped, {corpus} not found", flush=True)
+    rows = row_scores(samples, embed, idf)
     result = _aggregate(samples, rows)
     out_path = Path(out_path)
     out_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
