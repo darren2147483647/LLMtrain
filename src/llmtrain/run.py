@@ -1,9 +1,10 @@
 """Launch LLaMA-Factory training, prediction and export with traceable run folders.
 
-    python -m llmtrain.run train   CONFIG --data DATA_DIR [--resume RUN_DIR] [key=value ...]
+    python -m llmtrain.run train   CONFIG --data DATA_DIR [--profile large|small] [--resume RUN_DIR] [key=value ...]
     python -m llmtrain.run predict CONFIG --data DATA_DIR [--adapter RUN_DIR] [key=value ...]
     python -m llmtrain.run evalloss CONFIG --data DATA_DIR [--adapter RUN_DIR] [key=value ...]
-    python -m llmtrain.run sweep   CONFIG --data DATA_DIR --run RUN_DIR [--split val] [--batch 16] [--no-judge]
+    python -m llmtrain.run sweep   CONFIG --data DATA_DIR --run RUN_DIR [--profile large|small] [--split val]
+                                   [--batch N] [--judge | --no-judge]
     python -m llmtrain.run export  CONFIG --adapter RUN_DIR [--out EXPORT_DIR] [key=value ...]
 
 train   creates runs/<model>-<YYYYmmdd-HHMMSS>/ and saves next to the checkpoints the exact
@@ -24,7 +25,8 @@ sweep   runs predict (CONFIG is the predict config) on the --split questions for
         against the training step, and train / eval loss).
 export  merges the adapter into the bf16 base model (default: <RUN_DIR>/merged).
 
-Extra key=value arguments are passed to llamafactory-cli and override the config file.
+--profile large (default) | small sets how much GPU train and sweep may use; see PROFILES.
+Extra key=value arguments are passed to llamafactory-cli and override the config file and profile.
 """
 
 import argparse
@@ -89,6 +91,21 @@ def _data_overrides(output_dir: Path, data: Path) -> dict:
 
 WANDB_PROJECT = "llmtrain"
 
+# --profile: how much GPU a run may use. "large" (the default) trains with the config file's batch
+# size and, in sweep, generates many answers at a time and runs the LLM judge (~42 GB of GPU
+# memory). "small" is for a GPU of ~8 GB: one example at a time with gradients accumulated over 8
+# (the first run's settings, learning rate included, so the effective batch stays 8), and a sweep
+# that generates one answer at a time without the judge. key=value arguments still win.
+PROFILES = {
+    "large": {"train": {}, "sweep_batch": 16, "judge": True},
+    "small": {
+        "train": {"per_device_train_batch_size": 1, "gradient_accumulation_steps": 8,
+                  "learning_rate": "1.0e-4", "per_device_eval_batch_size": 1},
+        "sweep_batch": 1,
+        "judge": False,
+    },
+}
+
 
 def _data_source(data: Path) -> dict | None:
     """The {"dataset", "revision"} llmtrain.prepare recorded in the data folder's manifest."""
@@ -96,7 +113,7 @@ def _data_source(data: Path) -> dict | None:
     return json.loads(manifest.read_text(encoding="utf-8")).get("source") if manifest.is_file() else None
 
 
-def train(config: Path, data: Path, resume: Path | None, extra: list[str]) -> Path:
+def train(config: Path, data: Path, resume: Path | None, extra: list[str], profile: str = "large") -> Path:
     run_dir = resume or RUNS_DIR / f"{_model_tag(config)}-{_timestamp()}"
     if resume is not None and not resume.is_dir():
         raise SystemExit(f"--resume: {resume} is not a run folder")
@@ -109,7 +126,7 @@ def train(config: Path, data: Path, resume: Path | None, extra: list[str]) -> Pa
     source = _data_source(data)
     if source:
         os.environ["WANDB_NOTES"] = f"data: {source.get('dataset')}@{source.get('revision')}"
-    overrides = {**_data_overrides(run_dir, data), "run_name": run_dir.name}
+    overrides = {**_data_overrides(run_dir, data), "run_name": run_dir.name, **PROFILES[profile]["train"]}
     _llamafactory("train", config, overrides, extra, run_dir)
     print(f"run folder: {run_dir}")
     return run_dir
@@ -179,10 +196,12 @@ def _log_history(run: Path) -> list[dict]:
     return []
 
 
-def sweep(config: Path, data: Path, run: Path, extra: list[str], split: str = "val", batch: int = 16,
-          judge: bool = True) -> Path:
+def sweep(config: Path, data: Path, run: Path, extra: list[str], split: str = "val", batch: int | None = None,
+          judge: bool | None = None, profile: str = "large") -> Path:
     """Answer the `split` questions with the untrained model (step 0) and every checkpoint of a
     training run, score them, judge them, and chart every metric against the training step."""
+    batch = PROFILES[profile]["sweep_batch"] if batch is None else batch
+    judge = PROFILES[profile]["judge"] if judge is None else judge
     checkpoints = sorted(run.glob("checkpoint-*"), key=_checkpoint_step)
     if not checkpoints:
         raise SystemExit(f"--run: no checkpoint-N folders in {run}")
@@ -278,6 +297,10 @@ def main(argv=None) -> None:
         p.add_argument("config", type=Path)
         if name in ("train", "predict", "evalloss", "sweep"):
             p.add_argument("--data", type=Path, required=True, help="output folder of llmtrain.prepare")
+        if name in ("train", "sweep"):
+            p.add_argument("--profile", choices=sorted(PROFILES), default="large",
+                           help="large: the config's batch size, and in sweep many answers at a time plus the "
+                                "LLM judge; small: one example at a time, no judge, for a GPU of ~8 GB")
         if name == "train":
             p.add_argument("--resume", type=Path, help="existing run folder to continue")
         if name in ("predict", "evalloss"):
@@ -287,8 +310,10 @@ def main(argv=None) -> None:
         if name == "sweep":
             p.add_argument("--run", type=Path, required=True, help="training run folder with checkpoint-N folders")
             p.add_argument("--split", default="val", choices=["val", "test"])
-            p.add_argument("--batch", type=int, default=16, help="questions generated at a time")
-            p.add_argument("--no-judge", action="store_true")
+            p.add_argument("--batch", type=int, help="questions generated at a time (default: 16 large, 1 small)")
+            judge = p.add_mutually_exclusive_group()
+            judge.add_argument("--judge", dest="judge", action="store_true", default=None, help="run the LLM judge")
+            judge.add_argument("--no-judge", dest="judge", action="store_false", help="skip the LLM judge")
         if name == "export":
             p.add_argument("--adapter", type=Path, required=True)
             p.add_argument("--out", type=Path)
@@ -298,13 +323,13 @@ def main(argv=None) -> None:
         parser.error(f"unrecognized arguments: {' '.join(bad)} (overrides must be key=value)")
 
     if args.command == "train":
-        train(args.config, args.data, args.resume, extra)
+        train(args.config, args.data, args.resume, extra, args.profile)
     elif args.command == "predict":
         predict(args.config, args.data, args.adapter, extra, args.no_semantic)
     elif args.command == "evalloss":
         evalloss(args.config, args.data, args.adapter, extra)
     elif args.command == "sweep":
-        sweep(args.config, args.data, args.run, extra, args.split, args.batch, not args.no_judge)
+        sweep(args.config, args.data, args.run, extra, args.split, args.batch, args.judge, args.profile)
     else:
         export(args.config, args.adapter, args.out, extra)
 

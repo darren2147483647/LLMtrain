@@ -131,3 +131,60 @@ def test_plot_sweep_draws_metrics_and_losses(tmp_path):
             {"step": 200, "metrics": {"char_f1": 0.7}, "judge": None}]
     run.plot_sweep(rows, [{"step": 10, "loss": 1.0}, {"step": 200, "eval_loss": 0.5}], tmp_path / "s.png")
     assert (tmp_path / "s.png").stat().st_size > 0
+
+
+def test_small_profile_trains_one_example_at_a_time_and_key_value_arguments_still_win(tmp_path, monkeypatch):
+    monkeypatch.setattr(run, "RUNS_DIR", tmp_path)
+    calls = []
+    monkeypatch.setattr(run, "_llamafactory", lambda c, cfg, overrides, extra, d: calls.append((overrides, extra)))
+
+    run.train(CONFIG, tmp_path / "data", None, [], profile="large")
+    run.train(CONFIG, tmp_path / "data", None, ["learning_rate=5e-5"], profile="small")
+
+    large, (small, extra) = calls[0][0], calls[1]
+    assert "per_device_train_batch_size" not in large  # large keeps the config file's batch
+    assert small["per_device_train_batch_size"] == 1 and small["gradient_accumulation_steps"] == 8
+    assert small["per_device_eval_batch_size"] == 1
+    # extra arguments come after the overrides on llamafactory-cli's command line, so they win
+    assert extra == ["learning_rate=5e-5"]
+
+
+def test_small_profile_sweeps_one_answer_at_a_time_without_the_judge(tmp_path, monkeypatch):
+    import llmtrain.judge as judge
+
+    monkeypatch.setattr(run, "RUNS_DIR", tmp_path / "runs")
+    train_run = tmp_path / "runs" / "r"
+    (train_run / "checkpoint-10").mkdir(parents=True)
+    calls = []
+
+    def fake_predict(config, data, adapter, extra):
+        calls.append(extra)
+        out = tmp_path / "runs" / f"p{len(calls)}"
+        out.mkdir()
+        (out / "metrics.json").write_text(json.dumps({"overall": {}}), encoding="utf-8")
+        return out
+
+    def no_judge():
+        raise AssertionError("the small profile must not load the judge")
+
+    monkeypatch.setattr(run, "predict", fake_predict)
+    monkeypatch.setattr(judge, "load_generator", no_judge)
+    monkeypatch.setattr(run, "plot_sweep", lambda *a: None)
+
+    out = run.sweep(Path("configs/predict_gemma4_e4b.yaml"), tmp_path / "data", train_run, [], profile="small")
+
+    assert all("per_device_eval_batch_size=1" in extra for extra in calls)
+    assert all(p["judge"] is None for p in json.loads((out / "sweep.json").read_text(encoding="utf-8"))["points"])
+
+
+def test_sweep_command_line_judge_flags(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(run, "sweep", lambda *a: seen.update(args=a))
+    base = ["sweep", "configs/predict_gemma4_e4b.yaml", "--data", "d", "--run", "r"]
+
+    run.main(base)
+    assert seen["args"][5:] == (None, None, "large")  # batch, judge, profile: decided by the profile
+    run.main(base + ["--profile", "small", "--judge", "--batch", "4"])
+    assert seen["args"][5:] == (4, True, "small")
+    run.main(base + ["--no-judge"])
+    assert seen["args"][6] is False

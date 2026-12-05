@@ -129,9 +129,25 @@ grep -n -E "Error|error:" logs/<log 檔> | grep -v CalledProcessError | head -n 
 python -m llmtrain.run train configs/train_gemma4_e4b_qlora.yaml --data data/mmqa
 ```
 
-- 約 2,400 步（3 個 epoch）。每 200 步存一次 checkpoint 並計算評估 loss，結束時保留評估 loss 最低的 adapter。
+- 3 個 epoch。訓練前（第 0 步）先算一次評估 loss，之後每 10% 的總步數存一個 checkpoint 並算一次評估 loss，全部保留；結束時 run 資料夾另存評估 loss 最低的 adapter。
 - 中斷後用 `--resume runs/gemma-4-E4B-it-<日期時間>` 繼續訓練。
 - `plot_loss: true` 會在 run 資料夾中產生 loss 曲線圖。
+
+**`--profile`：GPU 小的機器用 `small`。** 預設是 `large`。
+
+| | `large`（預設） | `small` |
+|---|---|---|
+| 訓練 batch | 設定檔的 batch（給 80 GB 的 H100） | 一次 1 題，累積 8 題的梯度更新一次，學習率 1e-4（第一輪的設定） |
+| 評估 loss 時 | 設定檔的 `per_device_eval_batch_size` | 一次 1 題 |
+| `sweep` 產生答案 | 一次 16 題 | 一次 1 題 |
+| `sweep` 的 LLM 裁判 | 跑（gpt-oss-20b 約佔 42 GB GPU 記憶體） | 不跑 |
+
+```bash
+python -m llmtrain.run train configs/train_gemma4_e4b_qlora.yaml --data data/mmqa --profile small
+python -m llmtrain.run sweep configs/predict_gemma4_e4b.yaml --data data/mmqa --run runs/<run> --profile small
+```
+
+命令列上另外寫的 `key=value`、`--batch`、`--judge`／`--no-judge` 優先於 profile。8 GB 左右的 GPU 仍可能放不下，這時再照下面「VRAM 不夠時」調低 `image_max_pixels`、`cutoff_len`。`small` 只改 batch，不改資料和模型，所以結果仍可和 `large` 比較，只是 batch 大小不同。裁判可以之後在大 GPU 上補跑（`python -m llmtrain.judge`）。
 
 **用 W&B 監控：** 設定檔是 `report_to: wandb`，loss、學習率和 GPU 使用率、記憶體、功耗都會即時傳到 W&B，可以從網頁看訓練有沒有讓 GPU 滿載。第一次使用前，在登入節點上做一次：
 
@@ -237,8 +253,8 @@ sbatch swork.sh python -m llmtrain.run sweep configs/predict_gemma4_e4b.yaml --d
 
 - 輸出在 `runs/sweep-<run>-<日期時間>/`：`sweep.json`（每個點的指標、裁判分數，以及訓練時的 loss 紀錄）和 `sweep.png`（上：各指標對步數；下：每次紀錄的訓練 loss 和 eval_loss）。
 - 每個點的預測照常放在各自的 `runs/predict-...` 資料夾，裁判的逐題判定在其中的 `judge/`。
-- `--batch 16`（預設）一次產生 16 題的答案，比一次 1 題快很多；左側補齊（left padding）可能讓 greedy 的結果和一次 1 題時略有不同，所以同一張圖裡的點都用同一個 batch 大小。
-- `--no-judge` 不跑裁判；`--split test` 改用測試集（挑選 checkpoint 時不要用）。
+- `--batch`（`large` 預設 16、`small` 預設 1）一次產生幾題的答案；一次 16 題，比一次 1 題快很多；左側補齊（left padding）可能讓 greedy 的結果和一次 1 題時略有不同，所以同一張圖裡的點都用同一個 batch 大小。
+- `--no-judge` 不跑裁判、`--judge` 一定跑（不管 profile）；`--split test` 改用測試集（挑選 checkpoint 時不要用）。
 
 **LLM 裁判：** `llmtrain.judge` 用 `openai/gpt-oss-20b`，讀題目、參考答案和模型的回答，判定「正確／部分正確／錯誤」並寫一句理由。`judge_score` 是正確 1 分、部分正確 0.5 分、錯誤 0 分的平均。也可以單獨對任何預測檔執行，模型只載入一次：
 

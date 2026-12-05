@@ -538,3 +538,19 @@ adapter：`runs/gemma-4-E4B-it-20261129-173830/checkpoint-2382`（epoch 3 結束
 **訓練設定：** `logging_steps: 1`；`eval_on_start: true`（第 0 步的 eval_loss）；`save_steps` 和 `eval_steps` 改成 0.1（總步數的 10%，不論 batch 都是 10 個點）；不再限制保留的 checkpoint 數；`per_device_eval_batch_size: 8`（只算 loss，不產生答案，所以不影響 greedy 的結果）。batch 和學習率等 513195 的結果再定。
 
 **驗證：** 本機 81 個測試通過（2 個 skipped：需要 torch / matplotlib）。真正的裁判模型、batch 產生答案和 `eval_on_start` 都還沒在 Nano5 上跑過。
+
+## 2026-12-05：國網暫時不能用；加上 `--profile small`
+
+**情況：** 國網這段時間用不了，使用者打算在較小的工作站或本地跑（還沒決定哪一台）。本地筆電：RTX 5060 Laptop 8 GB、RAM 32 GB、Windows 11（沒有 WSL）；已有 conda 環境 `pytorch-cuda`（Python 3.12、torch 2.15+cu132，GPU 可用，支援 sm_120）。使用者決定**先不安裝**訓練用的套件。
+
+**本地的限制：**
+- Gemma 4 E4B 的 QLoRA（含圖片）在 8 GB 上放不放得下要實測；
+- LLM 裁判（gpt-oss-20b，bf16 約 42 GB）本地跑不動。
+
+**`--profile`（使用者要求）：** 最花 GPU 的是大 batch 和 LLM 裁判，所以 `train` 和 `sweep` 加上 `--profile large|small`，預設 `large`。
+- `small`：
+  - 訓練一次 1 題、累積 8 題、學習率 1e-4、評估一次 1 題（第一輪的設定）；
+  - sweep 一次產生 1 題答案，不跑裁判。
+- 命令列的 `key=value`、`--batch`、`--judge` / `--no-judge` 優先。
+
+**驗證：** 本機 84 個測試通過（新增 3 個）。
