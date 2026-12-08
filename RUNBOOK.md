@@ -80,6 +80,43 @@ python -m llmtrain.prepare --out data/mmqa --revision $REV
 
 **決定 `cutoff_len`：** token 長度統計只算文字，不含圖片 token。如果 p99 加上圖片 token 數接近或超過 4096，就調高 `configs/train_gemma4_e4b_qlora.yaml` 和 `configs/predict_gemma4_e4b.yaml` 裡的 `cutoff_len`。
 
+## 2.5 評估新機器的算力（換機器時才需要）
+
+換到國網以外的機器前，先用兩個步驟估計它跑不跑得動、要跑多久。
+
+**步驟 1：看硬體（幾秒，不用下載模型）。** 有 torch 時會順便測 bf16 矩陣乘法的速度；沒有 torch 時改從 `nvidia-smi` 讀 GPU 名稱和 VRAM。
+
+```bash
+python -m llmtrain.hwcheck
+```
+
+會印出 GPU、VRAM、compute capability、是否支援 bf16、RAM、可用磁碟、已安裝的套件，以及依 VRAM 給的建議（大約 7 GB 以下不建議、16 GB 以下用 `--profile small`、48 GB 以上才放得下裁判）。這些門檻都是粗估，要以步驟 2 實測的結果為準。
+
+**步驟 2：實際訓練 30 步（約十幾分鐘，加上第一次下載模型的時間）。** 一邊訓練一邊用 `nvidia-smi` 每 5 秒記錄一次 GPU 記憶體用量：
+
+```bash
+mkdir -p logs
+nvidia-smi --query-gpu=memory.used --format=csv -l 5 > logs/gpu_mem.csv &
+SMI=$!
+python -m llmtrain.run train configs/train_gemma4_e4b_qlora.yaml --data data/mmqa --profile small \
+  max_steps=30 eval_strategy=\"no\" save_strategy=\"no\" eval_on_start=false load_best_model_at_end=false report_to=none
+kill $SMI
+python -m llmtrain.hwcheck --run runs/gemma-4-E4B-it-<日期時間> --data data/mmqa --gpu-log logs/gpu_mem.csv
+```
+
+最後一行會印出：
+
+- 每秒訓練幾題，以及這是第一輪 H100 的幾成（第一輪 H100 每步 8 題約 4.8 秒，也就是每秒約 1.7 題）；
+- 用這個速度跑完整個訓練集 2 個和 3 個 epoch 各要幾小時（不含評估）；
+- GPU 記憶體用量的最高值。
+
+**怎麼判斷：**
+
+- 訓練時如果出現 `CUDA out of memory`，照步驟 5 的「VRAM 不夠時」調低設定再測一次。
+- 記憶體最高值離 VRAM 上限還有一半以上，可以試著加大 `per_device_train_batch_size`。
+- 30 步的測試包含啟動和暖機，估出來的時間會稍微偏長。
+- 評估和 `sweep` 也要花時間：`sweep` 要讓每個 checkpoint 都回答一次 val 的約 807 題。H100 上每題約 2.35 秒，小機器上要再乘上速度的差距。
+
 ## 3. 冒煙測試（幾分鐘）
 
 這一步用極小的模型 LFM2.5-VL-1.6B 跑 12 步，確認整條流程能跑通，再開始花 GPU 時間訓練主模型。

@@ -554,3 +554,15 @@ adapter：`runs/gemma-4-E4B-it-20261129-173830/checkpoint-2382`（epoch 3 結束
 - 命令列的 `key=value`、`--batch`、`--judge` / `--no-judge` 優先。
 
 **驗證：** 本機 84 個測試通過（新增 3 個）。
+
+## 2026-12-08：換到較小的工作站前先評估算力
+
+**情況：** 使用者打算在另一台較小的工作站訓練，想先知道它跑不跑得動、要跑多久。
+
+**做法：** 新增 `python -m llmtrain.hwcheck`（RUNBOOK 步驟 2.5），分兩步：
+- 步驟 1，幾秒、不用下載模型：印出 GPU、VRAM、bf16 支援、RAM、可用磁碟、套件版本、bf16 矩陣乘法速度，以及依 VRAM 的粗略建議。沒有 torch 時改讀 `nvidia-smi`。
+- 步驟 2：用 `--profile small` 實際訓練 30 步，同時記錄 `nvidia-smi` 的記憶體用量；`--run` 讀 `train_results.json` 的每秒題數，換算完整訓練 2 和 3 個 epoch 的時間，並和第一輪 H100（每秒約 1.7 題）比較。
+
+**本機筆電的步驟 1 結果：** RTX 5060 Laptop 8 GB（compute 12.0，bf16 可，可用 6.9 GB），bf16 矩陣乘法約 30 TFLOPS，RAM 32 GB，C: 可用 760 GB。
+
+**驗證：** 本機 89 個測試通過（新增 5 個）。
