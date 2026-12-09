@@ -38,6 +38,22 @@ python -m pytest -q   # 應該全部通過
 
 LLaMA-Factory 已經內建在 `src/llamafactory/`（從上游 commit `8bf4811` 複製後自己維護，見 [THIRD_PARTY.md](THIRD_PARTY.md)），所以不需要另外安裝。`pip install -e .` 會一起安裝 `llmtrain` 和 `llamafactory` 兩個套件，以及它們需要的套件：transformers 5.5–5.8、peft、trl、bitsandbytes，還有預測時需要的 `jieba`、`nltk`、`rouge-chinese`。`llamafactory-cli` 指令也由這一步提供。
 
+### 用 uv 安裝（沒有 conda 的工作站）
+
+需要 [uv](https://docs.astral.sh/uv/) 0.6.9 以上（沒有的話：`curl -LsSf https://astral.sh/uv/install.sh | sh`）。`scripts/setup_uv.sh` 會在 repo 裡建立 `.venv`（Python 3.11），依驅動版本裝上對應 CUDA 的 torch，再裝這個專案和測試：
+
+```bash
+git clone https://github.com/darren2147483647/LLMtrain.git
+cd LLMtrain
+bash scripts/setup_uv.sh          # 預設 auto：uv 依 nvidia-smi 的驅動版本挑 torch；也可以指定 cu128、cu126、cu124
+source .venv/bin/activate         # 之後的 python -m llmtrain.run ... 都在這個環境裡執行
+```
+
+- 腳本最後會印出 GPU、torch 版本、`torch.cuda.is_available()`，並跑一次測試。
+- **不要用 `uv sync` 或 `uv run`：** 它們會照 PyPI 重新解析 torch，可能換掉對應 CUDA 的版本。進入 `.venv` 後直接用 `python`。
+- 要加裝套件時用 `uv pip install --torch-backend auto <套件>`，torch 才不會被換掉。
+- 沒有 Slurm 的機器，後面所有 `sbatch swork.sh <指令>` 都直接執行 `<指令>`；跑很久的工作用 `nohup <指令> > logs/<名稱>.log 2>&1 &` 放到背景，或在 `tmux` 裡執行，斷線也不會停。
+
 ### 從舊版升級（2026-11-28 之前裝過的環境）
 
 舊版是從 GitHub 另外安裝上游的 LLaMA-Factory。升級時要先移除它，否則 Python 可能載入舊的那份，範本的修正就不會生效。安裝套件不需要 GPU，可以直接在登入節點執行：
@@ -79,43 +95,6 @@ python -m llmtrain.prepare --out data/mmqa --revision $REV
 版本和 seed 相同時，切分和每個切分裡的順序都和上次一樣。
 
 **決定 `cutoff_len`：** token 長度統計只算文字，不含圖片 token。如果 p99 加上圖片 token 數接近或超過 4096，就調高 `configs/train_gemma4_e4b_qlora.yaml` 和 `configs/predict_gemma4_e4b.yaml` 裡的 `cutoff_len`。
-
-## 2.5 評估新機器的算力（換機器時才需要）
-
-換到國網以外的機器前，先用兩個步驟估計它跑不跑得動、要跑多久。
-
-**步驟 1：看硬體（幾秒，不用下載模型）。** 有 torch 時會順便測 bf16 矩陣乘法的速度；沒有 torch 時改從 `nvidia-smi` 讀 GPU 名稱和 VRAM。
-
-```bash
-python -m llmtrain.hwcheck
-```
-
-會印出 GPU、VRAM、compute capability、是否支援 bf16、RAM、可用磁碟、已安裝的套件，以及依 VRAM 給的建議（大約 7 GB 以下不建議、16 GB 以下用 `--profile small`、48 GB 以上才放得下裁判）。這些門檻都是粗估，要以步驟 2 實測的結果為準。
-
-**步驟 2：實際訓練 30 步（約十幾分鐘，加上第一次下載模型的時間）。** 一邊訓練一邊用 `nvidia-smi` 每 5 秒記錄一次 GPU 記憶體用量：
-
-```bash
-mkdir -p logs
-nvidia-smi --query-gpu=memory.used --format=csv -l 5 > logs/gpu_mem.csv &
-SMI=$!
-python -m llmtrain.run train configs/train_gemma4_e4b_qlora.yaml --data data/mmqa --profile small \
-  max_steps=30 eval_strategy=\"no\" save_strategy=\"no\" eval_on_start=false load_best_model_at_end=false report_to=none
-kill $SMI
-python -m llmtrain.hwcheck --run runs/gemma-4-E4B-it-<日期時間> --data data/mmqa --gpu-log logs/gpu_mem.csv
-```
-
-最後一行會印出：
-
-- 每秒訓練幾題，以及這是第一輪 H100 的幾成（第一輪 H100 每步 8 題約 4.8 秒，也就是每秒約 1.7 題）；
-- 用這個速度跑完整個訓練集 2 個和 3 個 epoch 各要幾小時（不含評估）；
-- GPU 記憶體用量的最高值。
-
-**怎麼判斷：**
-
-- 訓練時如果出現 `CUDA out of memory`，照步驟 5 的「VRAM 不夠時」調低設定再測一次。
-- 記憶體最高值離 VRAM 上限還有一半以上，可以試著加大 `per_device_train_batch_size`。
-- 30 步的測試包含啟動和暖機，估出來的時間會稍微偏長。
-- 評估和 `sweep` 也要花時間：`sweep` 要讓每個 checkpoint 都回答一次 val 的約 807 題。H100 上每題約 2.35 秒，小機器上要再乘上速度的差距。
 
 ## 3. 冒煙測試（幾分鐘）
 
@@ -177,14 +156,13 @@ python -m llmtrain.run train configs/train_gemma4_e4b_qlora.yaml --data data/mmq
 | 訓練 batch | 設定檔的 batch（給 80 GB 的 H100） | 一次 1 題，累積 8 題的梯度更新一次，學習率 1e-4（第一輪的設定） |
 | 評估 loss 時 | 設定檔的 `per_device_eval_batch_size` | 一次 1 題 |
 | `sweep` 產生答案 | 一次 16 題 | 一次 1 題 |
-| `sweep` 的 LLM 裁判 | 跑（gpt-oss-20b 約佔 42 GB GPU 記憶體） | 不跑 |
 
 ```bash
 python -m llmtrain.run train configs/train_gemma4_e4b_qlora.yaml --data data/mmqa --profile small
 python -m llmtrain.run sweep configs/predict_gemma4_e4b.yaml --data data/mmqa --run runs/<run> --profile small
 ```
 
-命令列上另外寫的 `key=value`、`--batch`、`--judge`／`--no-judge` 優先於 profile。8 GB 左右的 GPU 仍可能放不下，這時再照下面「VRAM 不夠時」調低 `image_max_pixels`、`cutoff_len`。`small` 只改 batch，不改資料和模型，所以結果仍可和 `large` 比較，只是 batch 大小不同。裁判可以之後在大 GPU 上補跑（`python -m llmtrain.judge`）。
+命令列上另外寫的 `key=value`、`--batch` 優先於 profile。8 GB 左右的 GPU 仍可能放不下，這時再照下面「VRAM 不夠時」調低 `image_max_pixels`、`cutoff_len`。`small` 只改 batch，不改資料和模型，所以結果仍可和 `large` 比較，只是 batch 大小不同。
 
 **用 W&B 監控：** 設定檔是 `report_to: wandb`，loss、學習率和 GPU 使用率、記憶體、功耗都會即時傳到 W&B，可以從網頁看訓練有沒有讓 GPU 滿載。第一次使用前，在登入節點上做一次：
 
@@ -282,27 +260,18 @@ sbatch swork.sh python -m llmtrain.rescore --meta data/mmqa/mmqa_test.meta.jsonl
 python -m llmtrain.run evalloss configs/train_gemma4_e4b_qlora.yaml --data data/mmqa [--adapter runs/<run>/checkpoint-N]
 ```
 
-**評估每個 checkpoint 並畫圖（sweep）：** 訓練會保留每一個 checkpoint（總步數的每 10% 一個）。`sweep` 用評估集的題目，讓第 0 步（未微調的模型）和每個 checkpoint 各產生一次答案、算全部指標，再交給 LLM 裁判判定，最後畫出指標對訓練步數的圖：
+**評估每個 checkpoint 並畫圖（sweep）：** 訓練會保留每一個 checkpoint（總步數的每 10% 一個）。`sweep` 用評估集的題目，讓第 0 步（未微調的模型）和每個 checkpoint 各產生一次答案、算全部指標，最後畫出指標對訓練步數的圖：
 
 ```bash
 sbatch swork.sh python -m llmtrain.run sweep configs/predict_gemma4_e4b.yaml --data data/mmqa --run runs/<run 資料夾>
 ```
 
-- 輸出在 `runs/sweep-<run>-<日期時間>/`：`sweep.json`（每個點的指標、裁判分數，以及訓練時的 loss 紀錄）和 `sweep.png`（上：各指標對步數；下：每次紀錄的訓練 loss 和 eval_loss）。
-- 每個點的預測照常放在各自的 `runs/predict-...` 資料夾，裁判的逐題判定在其中的 `judge/`。
+- 輸出在 `runs/sweep-<run>-<日期時間>/`：`sweep.json`（每個點的指標、預測資料夾，以及訓練時的 loss 紀錄）和 `sweep.png`（上：各指標對步數；下：每次紀錄的訓練 loss 和 eval_loss）。
+- 每個點產生的答案（`generated_predictions.jsonl`）和逐題分數照常留在各自的 `runs/predict-...` 資料夾，之後可以交給 LLM 裁判。
 - `--batch`（`large` 預設 16、`small` 預設 1）一次產生幾題的答案；一次 16 題，比一次 1 題快很多；左側補齊（left padding）可能讓 greedy 的結果和一次 1 題時略有不同，所以同一張圖裡的點都用同一個 batch 大小。
-- `--no-judge` 不跑裁判、`--judge` 一定跑（不管 profile）；`--split test` 改用測試集（挑選 checkpoint 時不要用）。
+- `--split test` 改用測試集（挑選 checkpoint 時不要用）。
 
-**LLM 裁判：** `llmtrain.judge` 用 `openai/gpt-oss-20b`，讀題目、參考答案和模型的回答，判定「正確／部分正確／錯誤」並寫一句理由。`judge_score` 是正確 1 分、部分正確 0.5 分、錯誤 0 分的平均。也可以單獨對任何預測檔執行，模型只載入一次：
-
-```bash
-sbatch swork.sh python -m llmtrain.judge --meta data/mmqa/mmqa_val.meta.jsonl     --predictions runs/<預測資料夾 A>/generated_predictions.jsonl runs/<預測資料夾 B>/generated_predictions.jsonl
-```
-
-- 第一次執行會下載約 13 GB 的模型到 Hugging Face 快取（家目錄的上限是 100 GB）。
-- 我們的 torch 2.6 附的 Triton 比 3.4 舊，transformers 會把它的 MXFP4 權重還原成 bf16 再載入，約佔 42 GB GPU 記憶體。
-- 裁判看不到圖片和原始文件，只判斷回答和參考答案的意思是否相符。
-- 2026-12-02 之前準備的資料，meta 裡沒有 `question`，裁判會從預測檔的 prompt 取出題目。
+**LLM 裁判（還沒接上）：** 本地跑裁判模型太貴，2026-12-09 起 `sweep` 不跑裁判，只保留產生的答案。`llmtrain.judge` 留著評分標準（prompt）、判定的解析和統計；之後決定用哪個 API，再補上呼叫 API 的那一段，對保留下來的 `generated_predictions.jsonl` 評分。裁判看不到圖片和原始文件，只判斷回答和參考答案的意思是否相符。
 
 ## 7. 匯出完整模型
 
@@ -312,11 +281,27 @@ python -m llmtrain.run export configs/export_gemma4_e4b.yaml --adapter runs/gemm
 
 這一步會把 adapter 合併進 bf16 基礎模型，輸出到 `runs/gemma-4-E4B-it-<日期時間>/merged/`。
 
-## 換成更大的模型
+## 換成更大的模型（Gemma 4 31B）
 
-把三個 `*_gemma4_e4b*.yaml` 複製一份，修改 `model_name_or_path` 和 `template`：
+`configs/train_gemma4_31b_qlora.yaml` 和 `configs/predict_gemma4_31b.yaml` 和 E4B 的設定只差模型（`google/gemma-4-31B-it`）和範本（`gemma4`）。資料、prompt、訓練排程都相同，所以結果可以直接和 E4B 比較。
 
-- `google/gemma-4-26B-A4B-it` 或 `google/gemma-4-31B-it`，搭配 `template: gemma4`；
-- QLoRA 4-bit 粗估分別需要 13 GB 和 16 GB 以上的 VRAM。
+**粗估需求（還沒實測）：**
+
+| | E4B | 31B |
+|---|---|---|
+| 下載的權重（bf16） | 約 16 GB | 約 62 GB |
+| 4-bit 載入後 | 約 6 GB | 約 19 GB（embedding 和視覺模型維持 bf16） |
+| batch 1、cutoff_len 4096 的訓練 | 第一輪在 H100 上用不到一半 | 約 30 GB |
+| 每步的計算量 | 1 | 約 6～8 倍 |
+
+**先試 20 步：** 看放不放得下、每步幾秒，再決定 batch 和要不要跑完整訓練：
+
+```bash
+python -m llmtrain.run train configs/train_gemma4_31b_qlora.yaml --data data/mmqa   max_steps=20 eval_strategy=\"no\" save_strategy=\"no\" eval_on_start=false load_best_model_at_end=false   skip_memory_metrics=false report_to=none
+```
+
+跑完看 run 資料夾的 `train_results.json`（`train_runtime` ÷ 20 就是每步秒數）和 `nvidia-smi` 的記憶體最高值。第一輪 E4B 在 H100 上每步（8 題）約 4.8 秒，完整訓練 2,382 步。
+
+`google/gemma-4-26B-A4B-it`（MoE，每個 token 只用約 4B 參數，速度接近 E4B）也用 `template: gemma4`，但 bitsandbytes 只量化一般的線性層；如果 transformers 把它的 experts 存成合併的大矩陣，這部分不會被量化，記憶體會遠超過 4-bit 的估計，要實測才知道。
 
 **Gemma 4 12B 目前不能用。** 它的模型類型是 `gemma4_unified`，transformers 要到 main 分支才有，而 LLaMA-Factory 只允許到 transformers 5.8.0。

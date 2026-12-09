@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from llmtrain.judge import aggregate, final_channel, judge_file, judge_rows, parse_verdict, question_of
+from llmtrain.judge import aggregate, judge_file, judge_rows, parse_verdict, question_of
 
 
 def meta(id_, answer="是貝爾發明的。", group="A", qtype="fact", question="誰發明了電話？"):
@@ -30,12 +30,6 @@ def test_question_comes_from_the_metadata_or_else_from_the_prompt():
 ])
 def test_parse_verdict(text, verdict):
     assert parse_verdict(text)["verdict"] == verdict
-
-
-def test_final_channel_drops_the_reasoning():
-    raw = "<|channel|>analysis<|message|>想一想<|end|><|start|>assistant<|channel|>final<|message|>{\"verdict\": \"正確\"}<|return|>"
-    assert final_channel(raw) == '{"verdict": "正確"}'
-    assert final_channel('{"verdict": "錯誤"}') == '{"verdict": "錯誤"}'
 
 
 def test_judge_rows_sends_question_reference_and_answer_in_batches():

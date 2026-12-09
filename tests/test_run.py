@@ -79,15 +79,13 @@ def test_evalloss_without_an_adapter_measures_the_untrained_model(tmp_path, monk
 
 
 def test_sweep_predicts_with_the_base_model_and_every_checkpoint_in_step_order(tmp_path, monkeypatch):
-    import llmtrain.judge as judge
-
     monkeypatch.setattr(run, "RUNS_DIR", tmp_path / "runs")
     train_run = tmp_path / "runs" / "gemma-4-E4B-it-x"
     for step in (200, 1000, 400):
         (train_run / f"checkpoint-{step}").mkdir(parents=True)
     (train_run / "trainer_state.json").write_text(json.dumps({"log_history": [
         {"step": 10, "loss": 1.8}, {"step": 200, "eval_loss": 0.6}]}), encoding="utf-8")
-    calls, judged = [], []
+    calls = []
 
     def fake_predict(config, data, adapter, extra):
         calls.append((adapter, extra))
@@ -96,25 +94,17 @@ def test_sweep_predicts_with_the_base_model_and_every_checkpoint_in_step_order(t
         (out / "metrics.json").write_text(json.dumps({"overall": {"char_f1": 0.1 * len(calls)}}), encoding="utf-8")
         return out
 
-    def fake_judge_file(predictions, meta, generate):
-        judged.append((predictions.parent.name, meta.name))
-        (predictions.parent / "judge").mkdir()
-        (predictions.parent / "judge" / "judge_metrics.json").write_text(json.dumps({"overall": {"judge_score": 0.5}}), encoding="utf-8")
-
     monkeypatch.setattr(run, "predict", fake_predict)
-    monkeypatch.setattr(judge, "load_generator", lambda: "generator")
-    monkeypatch.setattr(judge, "judge_file", fake_judge_file)
     monkeypatch.setattr(run, "plot_sweep", lambda rows, history, path: None)
 
     out = run.sweep(Path("configs/predict_gemma4_e4b.yaml"), tmp_path / "data", train_run, [], batch=8)
 
     assert [a.name if a else None for a, _ in calls] == [None, "checkpoint-200", "checkpoint-400", "checkpoint-1000"]
     assert calls[0][1] == ["eval_dataset=mmqa_val", "per_device_eval_batch_size=8"]
-    assert judged == [(f"predict-{i}", "mmqa_val.meta.jsonl") for i in range(1, 5)]
     summary = json.loads((out / "sweep.json").read_text(encoding="utf-8"))
     assert [p["step"] for p in summary["points"]] == [0, 200, 400, 1000]
     assert summary["points"][1]["metrics"]["char_f1"] == pytest.approx(0.2)
-    assert summary["points"][1]["judge"]["judge_score"] == 0.5
+    assert summary["points"][1]["predictions"].endswith("predict-2")
     assert summary["log_history"][1]["eval_loss"] == 0.6
 
 
@@ -127,8 +117,7 @@ def test_sweep_needs_checkpoints(tmp_path, monkeypatch):
 
 def test_plot_sweep_draws_metrics_and_losses(tmp_path):
     pytest.importorskip("matplotlib")
-    rows = [{"step": 0, "metrics": {"char_f1": 0.5}, "judge": {"judge_score": 0.4}},
-            {"step": 200, "metrics": {"char_f1": 0.7}, "judge": None}]
+    rows = [{"step": 0, "metrics": {"char_f1": 0.5}}, {"step": 200, "metrics": {"char_f1": 0.7}}]
     run.plot_sweep(rows, [{"step": 10, "loss": 1.0}, {"step": 200, "eval_loss": 0.5}], tmp_path / "s.png")
     assert (tmp_path / "s.png").stat().st_size > 0
 
@@ -149,9 +138,7 @@ def test_small_profile_trains_one_example_at_a_time_and_key_value_arguments_stil
     assert extra == ["learning_rate=5e-5"]
 
 
-def test_small_profile_sweeps_one_answer_at_a_time_without_the_judge(tmp_path, monkeypatch):
-    import llmtrain.judge as judge
-
+def test_small_profile_sweeps_one_answer_at_a_time(tmp_path, monkeypatch):
     monkeypatch.setattr(run, "RUNS_DIR", tmp_path / "runs")
     train_run = tmp_path / "runs" / "r"
     (train_run / "checkpoint-10").mkdir(parents=True)
@@ -164,27 +151,20 @@ def test_small_profile_sweeps_one_answer_at_a_time_without_the_judge(tmp_path, m
         (out / "metrics.json").write_text(json.dumps({"overall": {}}), encoding="utf-8")
         return out
 
-    def no_judge():
-        raise AssertionError("the small profile must not load the judge")
-
     monkeypatch.setattr(run, "predict", fake_predict)
-    monkeypatch.setattr(judge, "load_generator", no_judge)
     monkeypatch.setattr(run, "plot_sweep", lambda *a: None)
 
-    out = run.sweep(Path("configs/predict_gemma4_e4b.yaml"), tmp_path / "data", train_run, [], profile="small")
+    run.sweep(Path("configs/predict_gemma4_e4b.yaml"), tmp_path / "data", train_run, [], profile="small")
 
     assert all("per_device_eval_batch_size=1" in extra for extra in calls)
-    assert all(p["judge"] is None for p in json.loads((out / "sweep.json").read_text(encoding="utf-8"))["points"])
 
 
-def test_sweep_command_line_judge_flags(monkeypatch):
+def test_sweep_command_line_batch_and_profile(monkeypatch):
     seen = {}
     monkeypatch.setattr(run, "sweep", lambda *a: seen.update(args=a))
     base = ["sweep", "configs/predict_gemma4_e4b.yaml", "--data", "d", "--run", "r"]
 
     run.main(base)
-    assert seen["args"][5:] == (None, None, "large")  # batch, judge, profile: decided by the profile
-    run.main(base + ["--profile", "small", "--judge", "--batch", "4"])
-    assert seen["args"][5:] == (4, True, "small")
-    run.main(base + ["--no-judge"])
-    assert seen["args"][6] is False
+    assert seen["args"][5:] == (None, "large")  # batch, profile: the batch comes from the profile
+    run.main(base + ["--profile", "small", "--batch", "4"])
+    assert seen["args"][5:] == (4, "small")

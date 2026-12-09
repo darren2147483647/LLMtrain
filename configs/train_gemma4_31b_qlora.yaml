@@ -1,0 +1,63 @@
+# Gemma 4 31B (dense) QLoRA SFT on all of A / B / AB: same data, prompts and schedule as the E4B
+# config, only the model block differs. Check that it fits first (RUNBOOK, "換成 Gemma 4 31B"):
+#   python -m llmtrain.run train configs/train_gemma4_31b_qlora.yaml --data data/mmqa max_steps=20 ...
+# 4-bit weights are ~19 GB (the embedding and the vision tower stay bf16); batch 1 at
+# cutoff_len 4096 is expected to need roughly 30 GB in all. Measure before raising the batch.
+
+### model
+model_name_or_path: google/gemma-4-31B-it
+image_max_pixels: 589824  # 768*768; lower it first if VRAM runs out
+quantization_bit: 4
+quantization_method: bnb
+
+### method
+stage: sft
+do_train: true
+finetuning_type: lora
+lora_rank: 16
+lora_alpha: 32
+lora_target: all
+freeze_vision_tower: true
+freeze_multi_modal_projector: true
+
+### dataset (registered in <data>/dataset_info.json by llmtrain.prepare)
+dataset: mmqa_train
+eval_dataset: mmqa_val  # document-level split; do not use val_size (it splits by row)
+template: gemma4  # 26B-A4B / 31B use gemma4; E2B / E4B use gemma4n
+enable_thinking: false  # no chain-of-thought in the data. The vendored Gemma4Template then renders
+                        # Gemma 4's official non-thinking format (no <|think|>, no thought block),
+                        # the same format predict uses; true would train on an empty thought block
+cutoff_len: 4096  # check against the token stats printed by llmtrain.prepare
+preprocessing_num_workers: 8
+dataloader_num_workers: 4
+# neat_packing is not supported for gemma4 in this LLaMA-Factory version
+
+### output
+# Every checkpoint is kept, so `llmtrain.run sweep` can answer the val questions with each one
+# and chart the metrics against the step (a LoRA checkpoint with optimizer state is ~0.5 GB).
+# Steps below 1 are fractions of the total, so there are 10 checkpoints whatever the batch size.
+logging_steps: 1
+save_strategy: steps
+save_steps: 0.1
+eval_strategy: steps
+eval_steps: 0.1
+eval_on_start: true  # eval_loss at step 0, the untrained model: the start of the curve
+per_device_eval_batch_size: 8
+load_best_model_at_end: true
+metric_for_best_model: eval_loss
+greater_is_better: false
+plot_loss: true
+report_to: wandb  # loss curves and GPU use (utilisation, memory) in W&B; needs `pip install wandb`
+                  # and `wandb login` once on the login node (RUNBOOK step 5). Project: llmtrain,
+                  # run name: the run folder's name. Use report_to=none on the command line to skip.
+# overwrite_output_dir stays false so `llmtrain.run train --resume <run>` continues.
+
+### train
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 8
+learning_rate: 1.0e-4
+num_train_epochs: 3.0
+lr_scheduler_type: cosine
+warmup_ratio: 0.1
+bf16: true
+ddp_timeout: 180000000

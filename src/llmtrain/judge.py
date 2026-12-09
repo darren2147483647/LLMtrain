@@ -1,21 +1,19 @@
-"""LLM judge: does each answer mean the same as the reference answer?
+"""LLM judge, not wired in yet: does each answer mean the same as the reference answer?
 
-    python -m llmtrain.judge --meta data/mmqa/mmqa_val.meta.jsonl
-        --predictions runs/<a>/generated_predictions.jsonl [runs/<b>/... ...] [--model ...]
+The rubric (SYSTEM), the request (messages), the parsing of the verdict and the rates are here;
+the model that answers is not. Training and sweep keep every generated_predictions.jsonl, and
+judge_file(predictions, meta, generate) scores one of them once a judge API is chosen: `generate`
+takes a batch of chat-message lists and returns the judge's text for each.
 
-For every predictions file, writes judge/judge_rows.jsonl (each question's verdict and reason)
-and judge/judge_metrics.json (rates overall, per group and per qtype) next to it. The judge model
-is loaded once for all files.
+For every predictions file, judge_file writes judge/judge_rows.jsonl (each question's verdict and
+reason) and judge/judge_metrics.json (rates overall, per group and per qtype) next to it.
 
 The judge reads only text: the question, the reference answer and the model's answer. It sees no
 images and no source document, so it checks agreement with the reference, not the truth.
 
-Judge model: openai/gpt-oss-20b (Apache 2.0), not of the Gemma family being judged and not of the
-Claude model that wrote the reference answers. With this project's torch 2.6 (Triton < 3.4),
-transformers loads its MXFP4 weights dequantized to bf16: about 42 GB of GPU memory.
+A local judge (openai/gpt-oss-20b, ~42 GB of GPU memory) was dropped on 2026-12-09 as too costly.
 """
 
-import argparse
 import json
 import re
 from pathlib import Path
@@ -23,7 +21,6 @@ from typing import Callable, Sequence
 
 from llmtrain.scoring import _join_on_id, _read_jsonl
 
-JUDGE_MODEL = "openai/gpt-oss-20b"
 VERDICTS = {"正確": 1.0, "部分正確": 0.5, "錯誤": 0.0}
 
 SYSTEM = """你是嚴格、公正的評分員。根據「題目」和「參考答案」，判斷「待評回答」是否答對。只比較意思，不管用詞、長短、語氣、格式或繁簡字。
@@ -123,50 +120,3 @@ def judge_file(predictions: Path, meta: Path, generate: Generator, batch_size: i
     result = aggregate(rows)
     (out_dir / "judge_metrics.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return result
-
-
-def load_generator(model_id: str = JUDGE_MODEL, max_new_tokens: int = 1024) -> Generator:
-    """Greedy generation with low reasoning effort; returns only the final channel's text."""
-    import torch
-    from transformers import AutoModelForCausalLM, AutoTokenizer
-
-    tokenizer = AutoTokenizer.from_pretrained(model_id)
-    tokenizer.padding_side = "left"
-    model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype="auto", device_map="auto")
-    model.eval()
-
-    def generate(chats: Sequence[list[dict]]) -> list[str]:
-        texts = [tokenizer.apply_chat_template(c, tokenize=False, add_generation_prompt=True, reasoning_effort="low")
-                 for c in chats]
-        inputs = tokenizer(texts, return_tensors="pt", padding=True, add_special_tokens=False).to(model.device)
-        with torch.no_grad():
-            out = model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False)
-        decoded = tokenizer.batch_decode(out[:, inputs["input_ids"].shape[1]:], skip_special_tokens=False)
-        return [final_channel(d) for d in decoded]
-
-    return generate
-
-
-def final_channel(text: str) -> str:
-    """gpt-oss writes its reasoning in the analysis channel and the answer in the final channel."""
-    if "<|channel|>final<|message|>" in text:
-        text = text.rsplit("<|channel|>final<|message|>", 1)[1]
-    return re.split(r"<\|return\|>|<\|end\|>", text)[0].strip()
-
-
-def main(argv=None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--meta", type=Path, required=True)
-    parser.add_argument("--predictions", type=Path, nargs="+", required=True)
-    parser.add_argument("--model", default=JUDGE_MODEL)
-    parser.add_argument("--batch-size", type=int, default=16)
-    args = parser.parse_args(argv)
-    generate = load_generator(args.model)
-    for predictions in args.predictions:
-        overall = judge_file(predictions, args.meta, generate, args.batch_size)["overall"]
-        print(f"{predictions.parent.name}: " + ", ".join(
-            f"{k}={v:.3f}" if isinstance(v, float) else f"{k}={v}" for k, v in overall.items()), flush=True)
-
-
-if __name__ == "__main__":
-    main()

@@ -4,7 +4,7 @@
     python -m llmtrain.run predict CONFIG --data DATA_DIR [--adapter RUN_DIR] [key=value ...]
     python -m llmtrain.run evalloss CONFIG --data DATA_DIR [--adapter RUN_DIR] [key=value ...]
     python -m llmtrain.run sweep   CONFIG --data DATA_DIR --run RUN_DIR [--profile large|small] [--split val]
-                                   [--batch N] [--judge | --no-judge]
+                                   [--batch N]
     python -m llmtrain.run export  CONFIG --adapter RUN_DIR [--out EXPORT_DIR] [key=value ...]
 
 train   creates runs/<model>-<YYYYmmdd-HHMMSS>/ and saves next to the checkpoints the exact
@@ -19,10 +19,11 @@ evalloss creates runs/evalloss-<training run | model-base>-<timestamp>/ and comp
         does; without --adapter it measures the untrained model (the curve's step 0).
 --adapter is a training run folder (its best adapter) or one of its checkpoint-N folders.
 sweep   runs predict (CONFIG is the predict config) on the --split questions for the untrained
-        model (step 0) and every checkpoint-N of --run, --batch questions at a time; judges each
-        with llmtrain.judge (--no-judge skips it); and writes runs/sweep-<run>-<timestamp>/ with
-        sweep.json (every point's metrics, plus the run's loss log) and sweep.png (metrics
-        against the training step, and train / eval loss).
+        model (step 0) and every checkpoint-N of --run, --batch questions at a time, and writes
+        runs/sweep-<run>-<timestamp>/ with sweep.json (every point's metrics and predictions
+        folder, plus the run's loss log) and sweep.png (metrics against the training step, and
+        train / eval loss). Each point's generated_predictions.jsonl stays in its predict folder
+        for an LLM judge run later (llmtrain.judge); sweep itself runs no judge.
 export  merges the adapter into the bf16 base model (default: <RUN_DIR>/merged).
 
 --profile large (default) | small sets how much GPU train and sweep may use; see PROFILES.
@@ -92,17 +93,16 @@ def _data_overrides(output_dir: Path, data: Path) -> dict:
 WANDB_PROJECT = "llmtrain"
 
 # --profile: how much GPU a run may use. "large" (the default) trains with the config file's batch
-# size and, in sweep, generates many answers at a time and runs the LLM judge (~42 GB of GPU
-# memory). "small" is for a GPU of ~8 GB: one example at a time with gradients accumulated over 8
-# (the first run's settings, learning rate included, so the effective batch stays 8), and a sweep
-# that generates one answer at a time without the judge. key=value arguments still win.
+# size and, in sweep, generates 16 answers at a time. "small" is for a GPU of ~8 GB: one example at
+# a time with gradients accumulated over 8 (the first run's settings, learning rate included, so
+# the effective batch stays 8), and a sweep that generates one answer at a time.
+# key=value arguments still win.
 PROFILES = {
-    "large": {"train": {}, "sweep_batch": 16, "judge": True},
+    "large": {"train": {}, "sweep_batch": 16},
     "small": {
         "train": {"per_device_train_batch_size": 1, "gradient_accumulation_steps": 8,
                   "learning_rate": "1.0e-4", "per_device_eval_batch_size": 1},
         "sweep_batch": 1,
-        "judge": False,
     },
 }
 
@@ -197,11 +197,10 @@ def _log_history(run: Path) -> list[dict]:
 
 
 def sweep(config: Path, data: Path, run: Path, extra: list[str], split: str = "val", batch: int | None = None,
-          judge: bool | None = None, profile: str = "large") -> Path:
+          profile: str = "large") -> Path:
     """Answer the `split` questions with the untrained model (step 0) and every checkpoint of a
-    training run, score them, judge them, and chart every metric against the training step."""
+    training run, score them, and chart every metric against the training step."""
     batch = PROFILES[profile]["sweep_batch"] if batch is None else batch
-    judge = PROFILES[profile]["judge"] if judge is None else judge
     checkpoints = sorted(run.glob("checkpoint-*"), key=_checkpoint_step)
     if not checkpoints:
         raise SystemExit(f"--run: no checkpoint-N folders in {run}")
@@ -211,23 +210,12 @@ def sweep(config: Path, data: Path, run: Path, extra: list[str], split: str = "v
     points = [(0, None)] + [(_checkpoint_step(c), c) for c in checkpoints]
     predicted = [(step, adapter, predict(config, data, adapter, overrides)) for step, adapter in points]
 
-    meta = data / f"mmqa_{split}.meta.jsonl"
-    if judge:
-        from llmtrain.judge import judge_file, load_generator
-        generate = load_generator()
-        for _, _, out_dir in predicted:
-            judge_file(out_dir / "generated_predictions.jsonl", meta, generate)
-
-    rows = []
-    for step, adapter, out_dir in predicted:
-        judged = out_dir / "judge" / "judge_metrics.json"
-        rows.append({
-            "step": step,
-            "adapter": str(adapter) if adapter else None,
-            "predictions": str(out_dir),
-            "metrics": json.loads((out_dir / "metrics.json").read_text(encoding="utf-8"))["overall"],
-            "judge": json.loads(judged.read_text(encoding="utf-8"))["overall"] if judged.is_file() else None,
-        })
+    rows = [{
+        "step": step,
+        "adapter": str(adapter) if adapter else None,
+        "predictions": str(out_dir),
+        "metrics": json.loads((out_dir / "metrics.json").read_text(encoding="utf-8"))["overall"],
+    } for step, adapter, out_dir in predicted]
     history = _log_history(run)
     summary = {"run": str(run), "split": split, "points": rows, "log_history": history}
     (sweep_dir / "sweep.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -236,7 +224,7 @@ def sweep(config: Path, data: Path, run: Path, extra: list[str], split: str = "v
     return sweep_dir
 
 
-SWEEP_METRICS = ("judge_score", "char_f1", "bleu_4", "rouge_l", "tfidf_cosine", "semantic_similarity", "answer_short_recall")
+SWEEP_METRICS = ("char_f1", "bleu_4", "rouge_l", "tfidf_cosine", "semantic_similarity", "answer_short_recall")
 
 
 def plot_sweep(rows: list[dict], history: list[dict], path: Path) -> None:
@@ -248,9 +236,9 @@ def plot_sweep(rows: list[dict], history: list[dict], path: Path) -> None:
     fig, (top, bottom) = plt.subplots(2, 1, figsize=(10, 9), sharex=True)
     steps = [r["step"] for r in rows]
     for name in SWEEP_METRICS:
-        values = [(r["judge"] or {}).get(name) if name == "judge_score" else r["metrics"].get(name) for r in rows]
+        values = [r["metrics"].get(name) for r in rows]
         if any(v is not None for v in values):
-            top.plot(steps, values, marker="o", label=name, linewidth=2.5 if name == "judge_score" else 1.2)
+            top.plot(steps, values, marker="o", label=name)
     top.set_ylabel("score (0-1)")
     top.legend(fontsize=8)
     top.grid(alpha=0.3)
@@ -299,8 +287,8 @@ def main(argv=None) -> None:
             p.add_argument("--data", type=Path, required=True, help="output folder of llmtrain.prepare")
         if name in ("train", "sweep"):
             p.add_argument("--profile", choices=sorted(PROFILES), default="large",
-                           help="large: the config's batch size, and in sweep many answers at a time plus the "
-                                "LLM judge; small: one example at a time, no judge, for a GPU of ~8 GB")
+                           help="large: the config's batch size, and in sweep 16 answers at a time; "
+                                "small: one example at a time, for a GPU of ~8 GB")
         if name == "train":
             p.add_argument("--resume", type=Path, help="existing run folder to continue")
         if name in ("predict", "evalloss"):
@@ -311,9 +299,6 @@ def main(argv=None) -> None:
             p.add_argument("--run", type=Path, required=True, help="training run folder with checkpoint-N folders")
             p.add_argument("--split", default="val", choices=["val", "test"])
             p.add_argument("--batch", type=int, help="questions generated at a time (default: 16 large, 1 small)")
-            judge = p.add_mutually_exclusive_group()
-            judge.add_argument("--judge", dest="judge", action="store_true", default=None, help="run the LLM judge")
-            judge.add_argument("--no-judge", dest="judge", action="store_false", help="skip the LLM judge")
         if name == "export":
             p.add_argument("--adapter", type=Path, required=True)
             p.add_argument("--out", type=Path)
@@ -329,7 +314,7 @@ def main(argv=None) -> None:
     elif args.command == "evalloss":
         evalloss(args.config, args.data, args.adapter, extra)
     elif args.command == "sweep":
-        sweep(args.config, args.data, args.run, extra, args.split, args.batch, args.judge, args.profile)
+        sweep(args.config, args.data, args.run, extra, args.split, args.batch, args.profile)
     else:
         export(args.config, args.adapter, args.out, extra)
 

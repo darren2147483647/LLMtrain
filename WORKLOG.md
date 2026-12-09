@@ -566,3 +566,18 @@ adapter：`runs/gemma-4-E4B-it-20261129-173830/checkpoint-2382`（epoch 3 結束
 **本機筆電的步驟 1 結果：** RTX 5060 Laptop 8 GB（compute 12.0，bf16 可，可用 6.9 GB），bf16 矩陣乘法約 30 TFLOPS，RAM 32 GB，C: 可用 760 GB。
 
 **驗證：** 本機 89 個測試通過（新增 5 個）。
+
+## 2026-12-09：改用沒有 conda 的工作站（uv）；拿掉 LLM 裁判；準備試 Gemma 4 31B
+
+**情況：** 另一台工作站沒有 conda、也不用 Slurm，但據說可以跑 30B 的 QLoRA，所以速度應該不是問題，可以試大一點的 batch。使用者決定：
+- 不再接本地的 LLM 裁判（太貴）；驗證時保留產生的答案，之後改用 API 評分（API 之後提供）。
+- 想直接評估能不能改用 Gemma 4 約 30B 的模型做 QLoRA。
+- 工作站不行的話，改在本機的 conda 環境 `llm-factory` 跑（使用者已在裡面裝好可用 GPU 的 torch）。
+
+**改動：**
+- `scripts/setup_uv.sh`：用 uv 建立 `.venv`（Python 3.11），`--torch-backend auto` 依驅動挑 CUDA 版的 torch，再裝專案和測試（RUNBOOK 步驟 1「用 uv 安裝」）。不用 `uv sync` / `uv run`，避免 torch 被換成 PyPI 的版本。
+- `sweep` 不再跑裁判，`--judge` / `--no-judge` 和 profile 裡的裁判設定拿掉；每個點的 `generated_predictions.jsonl` 照常保留。`llmtrain.judge` 只留評分標準、解析和統計，本地 gpt-oss-20b 的載入程式和指令列拿掉，等 API 決定後再接。
+- 新增 `configs/train_gemma4_31b_qlora.yaml`、`configs/predict_gemma4_31b.yaml`（只換模型和 `template: gemma4`）；RUNBOOK「換成更大的模型」改寫成 31B 的粗估需求和 20 步試跑指令。
+- 移除 2026-12-08 加的 `llmtrain.hwcheck`（評估小機器算力用的，工作站夠大就不需要了；程式在 commit `76db559` 可以找回）。
+
+**驗證：** 本機 83 個測試通過、2 個略過。`setup_uv.sh` 只檢查過語法，還沒在工作站上跑。
