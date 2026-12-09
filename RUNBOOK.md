@@ -96,7 +96,7 @@ python -m llmtrain.prepare --out data/mmqa --revision $REV
 
 版本和 seed 相同時，切分和每個切分裡的順序都和上次一樣。
 
-**決定 `cutoff_len`：** token 長度統計只算文字，不含圖片 token。如果 p99 加上圖片 token 數接近或超過 4096，就調高 `configs/train_gemma4_e4b_qlora.yaml` 和 `configs/predict_gemma4_e4b.yaml` 裡的 `cutoff_len`。
+**決定 `cutoff_len`：** token 長度統計只算文字，不含圖片 token。如果 p99 加上圖片 token 數接近或超過 4096，就調高訓練和預測設定檔（例如 `configs/train_gemma4_31b_qlora.yaml` 和 `configs/predict_gemma4_31b.yaml`）裡的 `cutoff_len`。
 
 ## 3. 冒煙測試（幾分鐘）
 
@@ -123,17 +123,19 @@ python -m llmtrain.run train configs/smoke_lfm25vl_qlora.yaml --data data/mmqa
 
 **冒煙模型只用來測試訓練，不能用來測試預測。** 這個 LLaMA-Factory 版本在 LFM2-VL 產生答案時，會把 `image_rows` / `image_cols` / `image_sizes` 傳給 `generate()`，transformers 會以 `The following model_kwargs are not used by the model` 報錯。預測和評分流程在步驟 4 用 Gemma 4 E4B 驗證。
 
-## 4. 基準：未微調的 Gemma 4 E4B（約 35 分鐘）
+**主模型（2026-12-09 起）是 Gemma 4 31B**（`configs/*_gemma4_31b*.yaml`）。E4B 的設定檔（`configs/*_gemma4_e4b*.yaml`）留著，用來重現第一輪或做對照；以下指令把 `31b` 換成 `e4b` 就是 E4B。31B 在 24 GB 的 GPU 上一律加 `--profile small`，原因見最後的「換成更大的模型」。
+
+## 4. 基準：未微調的 Gemma 4 31B
 
 ```bash
-python -m llmtrain.run predict configs/predict_gemma4_e4b.yaml --data data/mmqa
+python -m llmtrain.run predict configs/predict_gemma4_31b.yaml --data data/mmqa
 ```
 
 **先做快速測試：** 在指令後面加上 `max_samples=48`，只評測試集的前 48 題。資料已經打亂，所以組別是混合的。用這次的實際速度，估計跑完 792 題需要多久，再決定 `swork.sh` 的時間上限。LLaMA-Factory 要等全部跑完才寫出預測，如果中途因為時間到而被取消，會什麼都沒留下。
 
-在 Nano5 上用 `sbatch` 送出，partition 用 `normal`、時間設 3 小時。第一次執行會先下載 Gemma 4 E4B（約 16 GB）。
+在 Nano5 上用 `sbatch` 送出，partition 用 `normal`、時間設 3 小時。第一次執行會先下載模型（31B 約 62 GB，E4B 約 16 GB）。
 
-完成時會印出 `scored 792 predictions ...` 和各項指標（指標的意義見步驟 6）。輸出在 `runs/predict-gemma-4-E4B-it-base-<日期時間>/metrics.json`，這就是之後要比較的基準。
+完成時會印出 `scored 792 predictions ...` 和各項指標（指標的意義見步驟 6）。輸出在 `runs/predict-gemma-4-31B-it-base-<日期時間>/metrics.json`，這就是之後要比較的基準。
 
 失敗時，log 最後幾行只是 `run.py` 回報「LLaMA-Factory 失敗了」，真正的原因在前面：
 
@@ -144,11 +146,11 @@ grep -n -E "Error|error:" logs/<log 檔> | grep -v CalledProcessError | head -n 
 ## 5. 主訓練
 
 ```bash
-python -m llmtrain.run train configs/train_gemma4_e4b_qlora.yaml --data data/mmqa
+python -m llmtrain.run train configs/train_gemma4_31b_qlora.yaml --data data/mmqa --profile small
 ```
 
 - 3 個 epoch。訓練前（第 0 步）先算一次評估 loss，之後每 10% 的總步數存一個 checkpoint 並算一次評估 loss，全部保留；結束時 run 資料夾另存評估 loss 最低的 adapter。
-- 中斷後用 `--resume runs/gemma-4-E4B-it-<日期時間>` 繼續訓練。
+- 中斷後用 `--resume runs/gemma-4-31B-it-<日期時間>` 繼續訓練。
 - `plot_loss: true` 會在 run 資料夾中產生 loss 曲線圖。
 
 **`--profile`：GPU 小的機器用 `small`。** 預設是 `large`。
@@ -160,8 +162,8 @@ python -m llmtrain.run train configs/train_gemma4_e4b_qlora.yaml --data data/mmq
 | `sweep` 產生答案 | 一次 16 題 | 一次 1 題 |
 
 ```bash
-python -m llmtrain.run train configs/train_gemma4_e4b_qlora.yaml --data data/mmqa --profile small
-python -m llmtrain.run sweep configs/predict_gemma4_e4b.yaml --data data/mmqa --run runs/<run> --profile small
+python -m llmtrain.run train configs/train_gemma4_31b_qlora.yaml --data data/mmqa --profile small
+python -m llmtrain.run sweep configs/predict_gemma4_31b.yaml --data data/mmqa --run runs/<run> --profile small
 ```
 
 命令列上另外寫的 `key=value`、`--batch` 優先於 profile。8 GB 左右的 GPU 仍可能放不下，這時再照下面「VRAM 不夠時」調低 `image_max_pixels`、`cutoff_len`。`small` 只改 batch，不改資料和模型，所以結果仍可和 `large` 比較，只是 batch 大小不同。
@@ -209,7 +211,7 @@ rm runs/<run>/checkpoint-*/{optimizer.pt,scheduler.pt,rng_state.pth}
 ## 6. 評估微調後的模型
 
 ```bash
-python -m llmtrain.run predict configs/predict_gemma4_e4b.yaml --data data/mmqa --adapter runs/gemma-4-E4B-it-<日期時間>
+python -m llmtrain.run predict configs/predict_gemma4_31b.yaml --data data/mmqa --adapter runs/gemma-4-31B-it-<日期時間>
 ```
 
 把產生的 `metrics.json` 和步驟 4 的基準比較。
@@ -259,13 +261,13 @@ sbatch swork.sh python -m llmtrain.rescore --meta data/mmqa/mmqa_test.meta.jsonl
 **只算 eval_loss：** `evalloss` 用訓練設定檔，在評估集上算 eval_loss，算法和訓練中的定期評估相同，但不訓練。不加 `--adapter` 就是訓練前的模型，可以當作 loss 曲線的第 0 步：
 
 ```bash
-python -m llmtrain.run evalloss configs/train_gemma4_e4b_qlora.yaml --data data/mmqa [--adapter runs/<run>/checkpoint-N]
+python -m llmtrain.run evalloss configs/train_gemma4_31b_qlora.yaml --data data/mmqa [--adapter runs/<run>/checkpoint-N]
 ```
 
 **評估每個 checkpoint 並畫圖（sweep）：** 訓練會保留每一個 checkpoint（總步數的每 10% 一個）。`sweep` 用評估集的題目，讓第 0 步（未微調的模型）和每個 checkpoint 各產生一次答案、算全部指標，最後畫出指標對訓練步數的圖：
 
 ```bash
-sbatch swork.sh python -m llmtrain.run sweep configs/predict_gemma4_e4b.yaml --data data/mmqa --run runs/<run 資料夾>
+sbatch swork.sh python -m llmtrain.run sweep configs/predict_gemma4_31b.yaml --data data/mmqa --run runs/<run 資料夾> --profile small
 ```
 
 - 輸出在 `runs/sweep-<run>-<日期時間>/`：`sweep.json`（每個點的指標、預測資料夾，以及訓練時的 loss 紀錄）和 `sweep.png`（上：各指標對步數；下：每次紀錄的訓練 loss 和 eval_loss）。
@@ -278,14 +280,18 @@ sbatch swork.sh python -m llmtrain.run sweep configs/predict_gemma4_e4b.yaml --d
 ## 7. 匯出完整模型
 
 ```bash
-python -m llmtrain.run export configs/export_gemma4_e4b.yaml --adapter runs/gemma-4-E4B-it-<日期時間>
+python -m llmtrain.run export configs/export_gemma4_31b.yaml --adapter runs/gemma-4-31B-it-<日期時間>
 ```
 
-這一步會把 adapter 合併進 bf16 基礎模型，輸出到 `runs/gemma-4-E4B-it-<日期時間>/merged/`。
+這一步會把 adapter 合併進 bf16 基礎模型，輸出到 `runs/gemma-4-31B-it-<日期時間>/merged/`。合併在 CPU 上做，31B 要約 62 GB 的可用 RAM，輸出也約 62 GB。
 
 ## 換成更大的模型（Gemma 4 31B）
 
-`configs/train_gemma4_31b_qlora.yaml` 和 `configs/predict_gemma4_31b.yaml` 和 E4B 的設定只差模型（`google/gemma-4-31B-it`）、範本（`gemma4`）和評估 batch（1）。資料、prompt、訓練排程都相同，所以結果可以直接和 E4B 比較。
+`configs/train_gemma4_31b_qlora.yaml`、`configs/predict_gemma4_31b.yaml`、`configs/export_gemma4_31b.yaml` 和 E4B 的設定只差模型（`google/gemma-4-31B-it`）、範本（`gemma4`）和評估 batch（1）。資料、prompt、訓練排程都相同，所以結果可以直接和 E4B 比較。
+
+**範本：** 31B（和 26B-A4B）官方的 chat template 在不思考模式下，生成提示是 `<|turn>model
+<|channel>thought
+<channel|>`，多一個空的思考區塊；E4B 沒有。所以 `gemma4` 範本用 `Gemma4LargeTemplate`（2026-12-09 補上），把這個空區塊放在 prompt 裡、不算 loss，訓練和預測都和官方格式一致。
 
 **在一張 24 GB 的 GPU 上（例如 RTX 3090、A5000）：** 以下是從模型的 config 算出來的估計，還沒實測。
 

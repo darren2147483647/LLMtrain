@@ -1,0 +1,14 @@
+# 31B: the merge loads the bf16 model (~62 GB) on the CPU, so the machine needs that much free RAM.
+# Merge a trained adapter into the bf16 base model (a 4-bit base cannot be merged into):
+#   python -m llmtrain.run export configs/export_gemma4_31b.yaml --adapter runs/<run> [--out <dir>]
+
+### model
+model_name_or_path: google/gemma-4-31B-it
+template: gemma4
+finetuning_type: lora
+infer_dtype: bfloat16  # merged weights in bf16 regardless of the checkpoint default
+
+### export
+export_size: 5
+export_device: cpu
+export_legacy_format: false

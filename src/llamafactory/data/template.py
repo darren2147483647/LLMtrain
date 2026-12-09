@@ -659,6 +659,42 @@ class Gemma4Template(ReasoningTemplate):
         return messages
 
 
+
+@dataclass
+class Gemma4LargeTemplate(Gemma4Template):
+    r"""Gemma 4 26B-A4B / 31B (template gemma4), whose non-thinking prompt keeps an empty thought block.
+
+    Added by the LLMtrain project (2026-12-09). Unlike E2B / E4B, the official chat template of
+    google/gemma-4-31B-it (and 26B-A4B) ends the generation prompt with
+    "<|turn>model
+<|channel>thought
+<channel|>" when thinking is off. So with enable_thinking=False
+    this renders like upstream's ReasoningTemplate (thoughts removed, the empty thought block
+    appended to the prompt and left out of the loss), but still without <|think|> in the system turn
+    (Gemma4Template._encode). With thinking on it is the same as Gemma4Template.
+    """
+
+    @override
+    def encode_oneturn(
+        self,
+        tokenizer: "PreTrainedTokenizer",
+        messages: list[dict[str, str]],
+        system: Optional[str] = None,
+        tools: Optional[str] = None,
+    ) -> tuple[list[int], list[int]]:
+        return ReasoningTemplate.encode_oneturn(self, tokenizer, messages, system, tools)
+
+    @override
+    def encode_multiturn(
+        self,
+        tokenizer: "PreTrainedTokenizer",
+        messages: list[dict[str, str]],
+        system: Optional[str] = None,
+        tools: Optional[str] = None,
+        discarding_history_cot: bool = False,
+    ) -> list[tuple[list[int], list[int]]]:
+        return ReasoningTemplate.encode_multiturn(self, tokenizer, messages, system, tools, discarding_history_cot)
+
 @dataclass
 class Qwen38ReasoningTemplate(ReasoningTemplate):
     r"""Qwen3.8 template with reasoning-effort instructions and official system ordering."""
@@ -1375,7 +1411,7 @@ register_template(
         image_token="<|image|>",
         video_token="<|video|>",
     ),
-    template_class=Gemma4Template,
+    template_class=Gemma4LargeTemplate,  # LLMtrain: 26B-A4B / 31B keep an empty thought block when off
 )
 
 

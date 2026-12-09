@@ -1,8 +1,9 @@
 """The vendored gemma4 / gemma4n templates against Gemma 4's official chat template.
 
-Expected strings follow google/gemma-4-E4B-it's chat_template.jinja: with thinking off the
-system turn has no <|think|> and the generation prompt is just "<|turn>model\\n" (the model card
-adds that E2B / E4B emit no empty thought block). With thinking on, rendering must stay exactly
+Expected strings follow the official chat_template.jinja files: with thinking off the system turn
+has no <|think|>; the generation prompt is just "<|turn>model\\n" for google/gemma-4-E4B-it
+(gemma4n), and "<|turn>model\\n<|channel>thought\\n<channel|>" for google/gemma-4-31B-it and
+26B-A4B (gemma4). With thinking on, rendering must stay exactly
 what upstream LLaMA-Factory produced at 8bf4811.
 
 llamafactory imports torch and transformers, so these run where they are installed (Nano5).
@@ -39,6 +40,8 @@ def render(ids):
 
 SYSTEM, QUESTION, ANSWER = "你是一個問答助理。", "問題：誰發明了電話？", "是貝爾。"
 MESSAGES = [{"role": "user", "content": QUESTION}, {"role": "assistant", "content": ANSWER}]
+# What each template's official chat template puts after "<|turn>model\n" with thinking off.
+AFTER_MODEL = {"gemma4n": "", "gemma4": "<|channel>thought\n<channel|>"}
 
 
 def template(name, enable_thinking):
@@ -49,14 +52,14 @@ def template(name, enable_thinking):
 def test_thinking_off_renders_the_official_non_thinking_format(name):
     prompt, response = template(name, False).encode_oneturn(CharTokenizer(), MESSAGES, SYSTEM)
 
-    assert render(prompt) == f"<bos><|turn>system\n{SYSTEM}<turn|>\n<|turn>user\n{QUESTION}<turn|>\n<|turn>model\n"
-    assert render(response) == f"{ANSWER}<turn|>\n"
+    assert render(prompt) == f"<bos><|turn>system\n{SYSTEM}<turn|>\n<|turn>user\n{QUESTION}<turn|>\n<|turn>model\n{AFTER_MODEL[name]}"
+    assert render(response) == f"{ANSWER}<turn|>\n"  # an empty thought block sits in the prompt: no loss on it
 
 
 @pytest.mark.parametrize("name", ["gemma4", "gemma4n"])
 def test_thinking_off_without_a_system_message_has_no_system_turn(name):
     prompt, _ = template(name, False).encode_oneturn(CharTokenizer(), MESSAGES)
-    assert render(prompt) == f"<bos><|turn>user\n{QUESTION}<turn|>\n<|turn>model\n"
+    assert render(prompt) == f"<bos><|turn>user\n{QUESTION}<turn|>\n<|turn>model\n{AFTER_MODEL[name]}"
 
 
 @pytest.mark.parametrize("name", ["gemma4", "gemma4n"])
@@ -67,13 +70,14 @@ def test_thinking_off_drops_thoughts_from_the_answer(name):
 
 
 @pytest.mark.parametrize("name", ["gemma4", "gemma4n"])
-def test_thinking_off_multiturn_has_no_think_token_or_empty_thought(name):
+def test_thinking_off_multiturn_has_no_think_token(name):
     messages = MESSAGES + [{"role": "user", "content": "再問一次"}, {"role": "assistant", "content": "好。"}]
     pairs = template(name, False).encode_multiturn(CharTokenizer(), messages, SYSTEM)
 
     text = "".join(render(p) + render(r) for p, r in pairs)
-    assert "<|think|>" not in text and "<|channel>" not in text
-    assert render(pairs[1][0]) == "<|turn>user\n再問一次<turn|>\n<|turn>model\n"
+    assert "<|think|>" not in text
+    assert render(pairs[1][0]) == f"<|turn>user\n再問一次<turn|>\n<|turn>model\n{AFTER_MODEL[name]}"
+    assert all("<|channel>" not in render(r) for _, r in pairs)  # never in the trained part
 
 
 @pytest.mark.parametrize("name", ["gemma4", "gemma4n"])

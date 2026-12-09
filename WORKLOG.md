@@ -605,3 +605,17 @@ adapter：`runs/gemma-4-E4B-it-20261129-173830/checkpoint-2382`（epoch 3 結束
 **改動：** 31B 設定檔的評估 batch 改 1；RUNBOOK 的 31B 一節改成 24 GB 的估計和 20 步試跑；uv 安裝一節加上 `CUDA_VISIBLE_DEVICES` 和 CUDA 12.2 驅動用 `cu124` 的說明。
 
 **封存：** 使用者說國網的工具之後還會用到。`scheck.sh`、`swork.sh` 等都沒有刪。上一次移除的 `llmtrain.hwcheck` 和本地 gpt-oss 裁判，用 tag `archive/before-uv-workstation`（commit `76db559`）封存。
+
+## 2026-12-09（續）：主模型改成 Gemma 4 31B；補上 31B 的範本差異
+
+**使用者決定：** 主模型改成 `google/gemma-4-31B-it`；LLaMA-Factory 有不支援的地方就補上。
+
+**檢查了什麼（transformers 5.5.0 的 wheel、HF 上 31B 和 E4B 的 config / chat template / processor config / 權重清單，和內建的 LLaMA-Factory）：**
+- transformers 5.5.0 的 `Gemma4TextConfig` 有 31B 用到的 `attention_k_eq_v`、`global_head_dim`、`num_global_key_value_heads`，可以載入；LLaMA-Factory 允許的 5.5–5.8 都包含。
+- LLaMA-Factory 已註冊 `google/gemma-4-31B-it`（範本 `gemma4`），`visual.py` 也處理了大模型沒有 `embed_audio` 的情況。processor config 和 E4B 完全相同，權重名稱（`model.vision_tower`、`model.embed_vision`、`model.language_model`）和凍結視覺模型的設定對得上。總參數 326.8 億（`model.safetensors.index.json`），bf16 約 62.5 GB。
+- **不一致的地方：chat template。** 31B 官方 template 在 `enable_thinking=false` 時，生成提示是 `<|turn>model\n<|channel>thought\n<channel|>`（E4B 只有 `<|turn>model\n`）。我們 11-28 的 `Gemma4Template` 照 E4B 的格式拿掉了這個空區塊，用在 31B 會和官方格式不一致。
+
+**改動：**
+- `data/template.py` 新增 `Gemma4LargeTemplate`，`gemma4` 範本改用它：關閉思考時把空的思考區塊加在 prompt 結尾（不算 loss），system 仍不帶 `<|think|>`。`gemma4n`（E4B）不變。THIRD_PARTY.md 已記錄。
+- `tests/test_gemma4_template.py` 改成依範本檢查生成提示結尾。這些測試需要 transformers，本機沒裝，**還沒跑過**；cuda3 上 `setup_uv.sh` 最後會跑。
+- 新增 `configs/export_gemma4_31b.yaml`；RUNBOOK 步驟 4–7 的指令改用 31B 的設定檔並加 `--profile small`，E4B 的設定檔留著做對照。
