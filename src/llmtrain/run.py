@@ -297,7 +297,7 @@ def main(argv=None) -> None:
             p.add_argument("--no-semantic", action="store_true", help="skip the embedding-based semantic_similarity")
         if name == "sweep":
             p.add_argument("--run", type=Path, required=True, help="training run folder with checkpoint-N folders")
-            p.add_argument("--split", default="val", choices=["val", "test"])
+            p.add_argument("--split", default="val", choices=["val", "test", "held_out"])
             p.add_argument("--batch", type=int, help="questions generated at a time (default: 16 large, 1 small)")
         if name == "export":
             p.add_argument("--adapter", type=Path, required=True)

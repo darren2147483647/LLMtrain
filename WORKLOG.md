@@ -619,3 +619,16 @@ adapter：`runs/gemma-4-E4B-it-20261129-173830/checkpoint-2382`（epoch 3 結束
 - `data/template.py` 新增 `Gemma4LargeTemplate`，`gemma4` 範本改用它：關閉思考時把空的思考區塊加在 prompt 結尾（不算 loss），system 仍不帶 `<|think|>`。`gemma4n`（E4B）不變。THIRD_PARTY.md 已記錄。
 - `tests/test_gemma4_template.py` 改成依範本檢查生成提示結尾。這些測試需要 transformers，本機沒裝，**還沒跑過**；cuda3 上 `setup_uv.sh` 最後會跑。
 - 新增 `configs/export_gemma4_31b.yaml`；RUNBOOK 步驟 4–7 的指令改用 31B 的設定檔並加 `--profile small`，E4B 的設定檔留著做對照。
+
+## 2026-12-09（續）：改用 QA 團隊審核過的資料（`*_final`）
+
+**發現：** cuda3 上跑 `prepare` 的結果和 11-18 完全相同。原因是程式讀的是舊的 `A`、`B`、`AB` 子集；QA 團隊在 12-09（commit `37dc3a6`）新增了 `A_final`、`B_final`、`AB_final`：Claude Haiku 和 Gemma 4 26B 生成的題目合併，經 LLM 裁判評兩次、刪掉低分和跨模型重複的題目，並切好 train 9,741 / test 734 / held_out 1,000 筆（測試題在 300 份文件上，不在 train 裡）。
+
+**使用者決定：** val 從團隊的 train 按文件隨機取 10%。
+
+**改動：**
+- `prepare` 改讀 `*_final` 的三個切分，輸出 train / val / test / held_out 四個切分；test 和 held_out 照團隊的切分。train 和 test / held_out 有相同文件時直接停下。manifest 的 `ratios` 改成 `val_fraction`，`source` 多記讀了哪些子集。
+- `run sweep --split` 可以選 `held_out`；`rescore` 從檔名取切分名稱時支援 `held_out`。
+- 測試：補上 test / held_out 照原樣保留、文件洩漏時停下、未知切分名稱報錯。
+
+**注意：** 團隊註明 test 還在人工檢查、可能會改。held_out 不能訓練。之前的結果（舊資料、8/1/1 切分）和之後的不能直接比較。

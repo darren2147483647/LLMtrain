@@ -4,16 +4,19 @@ Usage (on a machine with `datasets` installed):
 
     python -m llmtrain.prepare --out data/mmqa
 
+Reads the judged `A_final`, `B_final` and `AB_final` configs, which the QA team splits into
+train / test / held_out. 10% of the team's train documents become our val.
+
 Images for groups B and AB are downloaded into --out/images/ (about 1 per second, so the
 first run takes roughly an hour; re-runs skip images already on disk).
 
-Outputs, all in --out:
-    mmqa_{train,val,test}.jsonl       sharegpt samples LLaMA-Factory trains/evaluates on
-    mmqa_{train,val,test}.meta.jsonl  per-sample metadata for scoring, joined on "id"
-    dataset_info.json                 registers mmqa_train / mmqa_val / mmqa_test
-    manifest.json                     source revision, seed, per-split doc_ids and counts,
-                                      rows excluded for failed images, token length stats
-    images/                           downloaded images (LLaMA-Factory media_dir = --out)
+Outputs, all in --out (SPLIT = train, val, test, held_out):
+    mmqa_SPLIT.jsonl       sharegpt samples LLaMA-Factory trains/evaluates on
+    mmqa_SPLIT.meta.jsonl  per-sample metadata for scoring, joined on "id"
+    dataset_info.json      registers mmqa_train / mmqa_val / mmqa_test / mmqa_held_out
+    manifest.json          source revision and configs, seed, per-split doc_ids and counts,
+                           rows excluded for failed images, token length stats
+    images/                downloaded images (LLaMA-Factory media_dir = --out)
 """
 
 import argparse
@@ -25,16 +28,17 @@ from pathlib import Path
 
 from llmtrain.images import ImageFetchError, WikimediaImageStore
 from llmtrain.prompts import GROUPS, build_messages, image_url, needs_image
-from llmtrain.split import RATIOS, SPLITS, assign_splits
+from llmtrain.split import SPLITS, TEAM_SPLITS, VAL_FRACTION, val_docs
 
 DATASET = "ysh1257/multimodal-ir-zh-tw-qa"
+CONFIG_SUFFIX = "_final"  # A -> A_final: the judged, team-split configs
 DEFAULT_SEED = 42
 DEFAULT_TOKENIZER = "google/gemma-4-12B-it"
 USER_AGENT = "LLMtrain-dataprep/0.1 (https://github.com/darren2147483647/LLMtrain)"
 
 
 def prepare(
-    rows_by_group: dict,
+    rows_by_split: dict,
     out_dir: Path,
     *,
     seed: int = DEFAULT_SEED,
@@ -44,7 +48,9 @@ def prepare(
 ) -> dict:
     """Write LLaMA-Factory files for the given QA rows and return the manifest.
 
-    rows_by_group maps a group name ("A", "B", "AB") to rows shaped like the HF dataset.
+    rows_by_split maps the team's split ("train", "test", "held_out") to {group: rows}, with
+    groups "A", "B", "AB" and rows shaped like the HF dataset. Train documents are split again
+    into train and val; test and held_out are kept as given.
     fetch_image(url) -> image path relative to out_dir (LLaMA-Factory's media_dir); it
     raises ImageFetchError on failure. Required when B or AB rows are given.
     count_tokens(text) -> int, if given, adds a per-group token length distribution to the
@@ -52,8 +58,24 @@ def prepare(
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    rows_by_group = {g: list(rows) for g, rows in rows_by_group.items()}
-    split_of = assign_splits((r["doc_id"] for rows in rows_by_group.values() for r in rows), seed)
+    unknown = set(rows_by_split) - set(TEAM_SPLITS)
+    if unknown:
+        raise ValueError(f"unknown split(s) {sorted(unknown)}; expected {TEAM_SPLITS}")
+    rows_by_split = {s: {g: list(rows) for g, rows in groups.items()} for s, groups in rows_by_split.items()}
+
+    def docs_in(split):
+        return {r["doc_id"] for rows in rows_by_split.get(split, {}).values() for r in rows}
+
+    train_docs = docs_in("train")
+    leaked = train_docs & (docs_in("test") | docs_in("held_out"))
+    if leaked:
+        raise ValueError(f"{len(leaked)} test/held_out document(s) also in train, e.g. {sorted(leaked)[:5]}")
+    val = val_docs(train_docs, seed)
+
+    def split_of(team_split, doc_id):
+        if team_split == "train":
+            return "val" if doc_id in val else "train"
+        return team_split
 
     # url -> local path, or ImageFetchError. Each URL is fetched at most once.
     fetched = {}
@@ -70,21 +92,24 @@ def prepare(
     metas = {s: [] for s in SPLITS}
     lengths = defaultdict(list)  # group -> token length of each written sample
     excluded = defaultdict(Counter)  # split -> group -> rows dropped for a failed image
-    for group, rows in rows_by_group.items():
-        for row in rows:
-            split = split_of[row["doc_id"]]
-            images = []
-            if needs_image(group):
-                image = image_of(image_url(row))
-                if isinstance(image, ImageFetchError):
-                    excluded[split][group] += 1
-                    continue
-                images = [image]
-            messages = build_messages(group, row)
-            records[split].append({"messages": messages, "images": images})
-            metas[split].append(_metadata(group, row))
-            if count_tokens:
-                lengths[group].append(count_tokens("\n".join(m["content"] for m in messages)))
+    doc_ids = {s: set() for s in SPLITS}
+    for team_split, groups in rows_by_split.items():
+        for group, rows in groups.items():
+            for row in rows:
+                split = split_of(team_split, row["doc_id"])
+                doc_ids[split].add(row["doc_id"])
+                images = []
+                if needs_image(group):
+                    image = image_of(image_url(row))
+                    if isinstance(image, ImageFetchError):
+                        excluded[split][group] += 1
+                        continue
+                    images = [image]
+                messages = build_messages(group, row)
+                records[split].append({"messages": messages, "images": images})
+                metas[split].append(_metadata(group, row))
+                if count_tokens:
+                    lengths[group].append(count_tokens("\n".join(m["content"] for m in messages)))
     # Interleave groups within each split: LLaMA-Factory's max_samples keeps the first N rows,
     # and a grouped file would give a short run text-only rows. Records and metadata move together.
     rng = random.Random(seed)
@@ -104,8 +129,8 @@ def prepare(
     manifest = {
         "source": source,
         "seed": seed,
-        "ratios": RATIOS,
-        "doc_ids": {s: sorted(d for d, sp in split_of.items() if sp == s) for s in SPLITS},
+        "val_fraction": VAL_FRACTION,
+        "doc_ids": {s: sorted(doc_ids[s]) for s in SPLITS},
         "counts": _counts(metas),
         "excluded": {s: dict(excluded[s]) for s in SPLITS if excluded[s]},
         "token_lengths": {g: _distribution(v) for g, v in lengths.items()} if count_tokens else None,
@@ -230,13 +255,16 @@ def main(argv=None) -> None:
             return len(tokenizer(text, add_special_tokens=False)["input_ids"])
 
     revision = args.revision or HfApi().dataset_info(DATASET).sha
-    rows_by_group = {g: load_dataset(DATASET, g, split="train", revision=revision) for g in args.groups}
+    rows_by_split = {
+        s: {g: load_dataset(DATASET, g + CONFIG_SUFFIX, split=s, revision=revision) for g in args.groups}
+        for s in TEAM_SPLITS
+    }
     images = WikimediaImageStore(args.out, user_agent=args.user_agent)
     manifest = prepare(
-        rows_by_group,
+        rows_by_split,
         args.out,
         seed=args.seed,
-        source={"dataset": DATASET, "revision": revision},
+        source={"dataset": DATASET, "revision": revision, "configs": [g + CONFIG_SUFFIX for g in args.groups]},
         fetch_image=_with_progress(images),
         count_tokens=count_tokens,
     )

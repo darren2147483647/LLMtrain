@@ -78,7 +78,11 @@ command -v llamafactory-cli                                                     
 python -m llmtrain.prepare --out data/mmqa
 ```
 
-- 這一步會從 Hugging Face 讀取 A、B、AB 三組問答，下載 B 和 AB 組的維基圖片（每秒約 1 張），並按文件以 8/1/1 切成訓練、評估、測試集。
+- 這一步會從 Hugging Face 讀取 QA 團隊審核過的 `A_final`、`B_final`、`AB_final` 三組問答，並下載 B 和 AB 組的維基圖片（每秒約 1 張）。
+- 切分：團隊已經切好 train / test / held_out，我們再把 train 的文件隨機取 10% 當驗證集（val），用來挑 checkpoint。輸出四個切分：
+  - `mmqa_train`、`mmqa_val`：訓練和挑 checkpoint 用；
+  - `mmqa_test`：團隊挑的測試題，**團隊註明還在人工檢查、可能會改**，正式分數要等定案；
+  - `mmqa_held_out`：和 test 在同一批文件上的其他題目，**不能拿來訓練**，可以當補充的評估集。
 - 中斷後重跑同一個指令即可，已經下載的圖片不會重新下載。
 - 完成後會印出：
   - 各切分的文件數和筆數，以及各題型的筆數；
@@ -273,7 +277,7 @@ sbatch swork.sh python -m llmtrain.run sweep configs/predict_gemma4_31b.yaml --d
 - 輸出在 `runs/sweep-<run>-<日期時間>/`：`sweep.json`（每個點的指標、預測資料夾，以及訓練時的 loss 紀錄）和 `sweep.png`（上：各指標對步數；下：每次紀錄的訓練 loss 和 eval_loss）。
 - 每個點產生的答案（`generated_predictions.jsonl`）和逐題分數照常留在各自的 `runs/predict-...` 資料夾，之後可以交給 LLM 裁判。
 - `--batch`（`large` 預設 16、`small` 預設 1）一次產生幾題的答案；一次 16 題，比一次 1 題快很多；左側補齊（left padding）可能讓 greedy 的結果和一次 1 題時略有不同，所以同一張圖裡的點都用同一個 batch 大小。
-- `--split test` 改用測試集（挑選 checkpoint 時不要用）。
+- `--split test` 或 `--split held_out` 改用測試集或 held_out（挑選 checkpoint 時不要用）。
 
 **LLM 裁判（還沒接上）：** 本地跑裁判模型太貴，2026-12-09 起 `sweep` 不跑裁判，只保留產生的答案。`llmtrain.judge` 留著評分標準（prompt）、判定的解析和統計；之後決定用哪個 API，再補上呼叫 API 的那一段，對保留下來的 `generated_predictions.jsonl` 評分。裁判看不到圖片和原始文件，只判斷回答和參考答案的意思是否相符。
 

@@ -2,6 +2,8 @@ import json
 from pathlib import Path
 
 from llmtrain.images import ImageFetchError
+import pytest
+
 from llmtrain.prepare import prepare
 from llmtrain.split import SPLITS
 
@@ -54,6 +56,11 @@ class FakeImages:
         return "images/" + url.rsplit("/", 1)[1]
 
 
+def prepare_train_only(rows_by_group, out_dir, **kwargs):
+    """Rows that all come from the QA team's train split."""
+    return prepare({"train": rows_by_group}, out_dir, **kwargs)
+
+
 def read_jsonl(path: Path):
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
@@ -76,27 +83,59 @@ def docs_per_split(out: Path):
     return {s: {str(m["doc_id"]) for m in read_jsonl(out / f"mmqa_{s}.meta.jsonl")} for s in SPLITS}
 
 
-def test_split_is_8_1_1_by_document_and_never_splits_a_document(tmp_path):
-    prepare({"A": two_questions_per_doc(100)}, tmp_path, seed=1)
+def test_team_train_documents_split_9_1_into_train_and_val_never_splitting_a_document(tmp_path):
+    prepare_train_only({"A": two_questions_per_doc(100)}, tmp_path, seed=1)
 
     docs = docs_per_split(tmp_path)
-    assert {s: len(d) for s, d in docs.items()} == {"train": 80, "val": 10, "test": 10}
-    assert not (docs["train"] & docs["val"] or docs["train"] & docs["test"] or docs["val"] & docs["test"])
+    assert {s: len(d) for s, d in docs.items()} == {"train": 90, "val": 10, "test": 0, "held_out": 0}
+    assert not docs["train"] & docs["val"]
     assert sum(len(read_jsonl(tmp_path / f"mmqa_{s}.jsonl")) for s in SPLITS) == 200
+
+
+def test_team_test_and_held_out_are_kept_as_given(tmp_path):
+    # held_out is the other QA on the test documents, so the two share documents.
+    rows = {
+        "train": {"A": two_questions_per_doc(20)},
+        "test": {"A": [a_row(900, query="doc900-qt？")], "B": [image_row("B", 901, query="doc901-qt？")]},
+        "held_out": {"A": [a_row(900, query="doc900-qh？"), a_row(901, query="doc901-qh？")]},
+    }
+
+    manifest = prepare(rows, tmp_path, seed=1, fetch_image=FakeImages())
+
+    docs = docs_per_split(tmp_path)
+    assert docs["test"] == docs["held_out"] == {"900", "901"}
+    assert not (docs["train"] | docs["val"]) & docs["test"]
+    assert sorted(m["question"] for m in read_jsonl(tmp_path / "mmqa_held_out.meta.jsonl")) == ["doc900-qh？", "doc901-qh？"]
+    assert manifest["counts"]["test"] == {"A": {"fact": 1}, "B": {"appearance": 1}}
+    assert [r["id"] for r in read_jsonl(tmp_path / "mmqa_held_out.jsonl")] == ["held_out-00000", "held_out-00001"]
+    info = json.loads((tmp_path / "dataset_info.json").read_text(encoding="utf-8"))
+    assert info["mmqa_held_out"]["file_name"] == "mmqa_held_out.jsonl"
+
+
+def test_a_test_document_found_in_train_stops_the_run(tmp_path):
+    rows = {"train": {"A": [a_row(1), a_row(2)]}, "test": {"A": [a_row(2)]}}
+
+    with pytest.raises(ValueError, match="also in train"):
+        prepare(rows, tmp_path)
+
+
+def test_unknown_team_split_is_rejected(tmp_path):
+    with pytest.raises(ValueError, match="unknown split"):
+        prepare({"validation": {"A": [a_row(1)]}}, tmp_path)
 
 
 def test_same_seed_gives_same_split_and_other_seed_differs(tmp_path):
     rows = {"A": two_questions_per_doc(100)}
-    prepare(rows, tmp_path / "a", seed=1)
-    prepare(rows, tmp_path / "b", seed=1)
-    prepare(rows, tmp_path / "c", seed=2)
+    prepare_train_only(rows, tmp_path / "a", seed=1)
+    prepare_train_only(rows, tmp_path / "b", seed=1)
+    prepare_train_only(rows, tmp_path / "c", seed=2)
 
     assert docs_per_split(tmp_path / "a") == docs_per_split(tmp_path / "b")
     assert docs_per_split(tmp_path / "a") != docs_per_split(tmp_path / "c")
 
 
 def test_writes_dataset_info_registering_each_split_for_llamafactory(tmp_path):
-    prepare({"A": two_questions_per_doc(10)}, tmp_path)
+    prepare_train_only({"A": two_questions_per_doc(10)}, tmp_path)
 
     info = json.loads((tmp_path / "dataset_info.json").read_text(encoding="utf-8"))
     # Shape follows LLaMA-Factory data/README.md (sharegpt, role/content tags), plus system_tag
@@ -120,7 +159,7 @@ def test_metadata_file_lines_up_with_each_split_for_evaluation(tmp_path):
     rows = two_questions_per_doc(20)
     rows[0] = a_row(100, query="doc100-q1？", qtype="unanswerable", answer="提供的資料沒有提到。")
     rows[0]["answer_short"] = ""
-    prepare({"A": rows}, tmp_path, seed=3)
+    prepare_train_only({"A": rows}, tmp_path, seed=3)
 
     unanswerable_seen = 0
     for split in SPLITS:
@@ -150,12 +189,12 @@ def test_manifest_records_source_seed_split_ids_and_counts(tmp_path):
     rows[0]["qtype"] = "unanswerable"
     source = {"dataset": "ysh1257/multimodal-ir-zh-tw-qa", "revision": "abc123"}
 
-    prepare({"A": rows}, tmp_path, seed=5, source=source)
+    prepare_train_only({"A": rows}, tmp_path, seed=5, source=source)
 
     manifest = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["source"] == source
     assert manifest["seed"] == 5
-    assert manifest["ratios"] == {"train": 8, "val": 1, "test": 1}
+    assert manifest["val_fraction"] == 0.1
     docs = docs_per_split(tmp_path)
     assert {s: {str(d) for d in ids} for s, ids in manifest["doc_ids"].items()} == docs
     assert all(ids == sorted(ids) for ids in manifest["doc_ids"].values())
@@ -171,7 +210,7 @@ def test_literal_image_tags_in_source_text_are_escaped(tmp_path):
     row = a_row(1, query="<image>是什麼？", answer="指 <image> 標籤。", title="HTML <image>",
                 text="寫成 <image>、<video> 或 <audio> 的標籤。")
 
-    prepare({"A": [row]}, tmp_path)
+    prepare_train_only({"A": [row]}, tmp_path)
 
     [record] = all_records(tmp_path)
     for tag in ("<image>", "<video>", "<audio>"):
@@ -182,7 +221,7 @@ def test_literal_image_tags_in_source_text_are_escaped(tmp_path):
 def test_a_row_becomes_sharegpt_text_only_sample(tmp_path):
     row = a_row(7, query="誰發明了電話？", answer="是貝爾。", title="電話", text="貝爾發明了電話。")
 
-    prepare({"A": [row]}, tmp_path)
+    prepare_train_only({"A": [row]}, tmp_path)
 
     [record] = all_records(tmp_path)
     system, user, assistant = record["messages"]
@@ -200,7 +239,7 @@ def test_a_row_becomes_sharegpt_text_only_sample(tmp_path):
 def test_b_row_has_one_image_title_caption_and_question_but_no_body(tmp_path):
     row = image_row("B", 9, url="https://upload.wikimedia.org/a/ab/Changchun.jpg")
 
-    prepare({"B": [row]}, tmp_path, fetch_image=FakeImages())
+    prepare_train_only({"B": [row]}, tmp_path, fetch_image=FakeImages())
 
     [record] = all_records(tmp_path)
     user = record["messages"][1]["content"]
@@ -213,7 +252,7 @@ def test_b_row_has_one_image_title_caption_and_question_but_no_body(tmp_path):
 
 
 def test_ab_row_has_one_image_title_body_and_question_but_no_caption(tmp_path):
-    prepare({"AB": [image_row("AB", 9)]}, tmp_path, fetch_image=FakeImages())
+    prepare_train_only({"AB": [image_row("AB", 9)]}, tmp_path, fetch_image=FakeImages())
 
     [record] = all_records(tmp_path)
     user = record["messages"][1]["content"]
@@ -227,7 +266,7 @@ def test_an_image_shared_by_b_and_ab_rows_is_fetched_once(tmp_path):
     images = FakeImages()
     url = "https://upload.wikimedia.org/shared.jpg"
 
-    prepare({"B": [image_row("B", 9, url=url)], "AB": [image_row("AB", 9, url=url)]}, tmp_path, fetch_image=images)
+    prepare_train_only({"B": [image_row("B", 9, url=url)], "AB": [image_row("AB", 9, url=url)]}, tmp_path, fetch_image=images)
 
     assert images.calls == [url]
     assert [r["images"] for r in all_records(tmp_path)] == [["images/shared.jpg"]] * 2
@@ -243,8 +282,8 @@ def mixed_groups(n_docs):
 
 def test_failed_image_drops_only_its_image_rows_and_keeps_the_split(tmp_path):
     bad_url = "https://upload.wikimedia.org/105.jpg"
-    good = prepare(mixed_groups(30), tmp_path / "good", seed=7, fetch_image=FakeImages())
-    bad = prepare(mixed_groups(30), tmp_path / "bad", seed=7, fetch_image=FakeImages(failing=[bad_url]))
+    good = prepare_train_only(mixed_groups(30), tmp_path / "good", seed=7, fetch_image=FakeImages())
+    bad = prepare_train_only(mixed_groups(30), tmp_path / "bad", seed=7, fetch_image=FakeImages(failing=[bad_url]))
 
     assert bad["doc_ids"] == good["doc_ids"]
     groups_for_105 = [
@@ -265,7 +304,7 @@ def test_token_length_distribution_per_group(tmp_path):
 
     rows = {"A": [a_row(d, query=f"len={d}？") for d in range(1, 101)], "B": [image_row("B", 500, query="len=7？")]}
 
-    manifest = prepare(rows, tmp_path, fetch_image=FakeImages(), count_tokens=fake_count_tokens)
+    manifest = prepare_train_only(rows, tmp_path, fetch_image=FakeImages(), count_tokens=fake_count_tokens)
 
     # Nearest-rank percentiles over lengths 1..100.
     assert manifest["token_lengths"]["A"] == {"n": 100, "min": 1, "p50": 50, "p90": 90, "p99": 99, "max": 100}
@@ -273,13 +312,13 @@ def test_token_length_distribution_per_group(tmp_path):
 
 
 def test_token_lengths_are_skipped_without_a_counter(tmp_path):
-    assert prepare({"A": [a_row(1)]}, tmp_path)["token_lengths"] is None
+    assert prepare_train_only({"A": [a_row(1)]}, tmp_path)["token_lengths"] is None
 
 
 def test_rows_are_shuffled_within_each_split_so_a_prefix_mixes_groups(tmp_path):
     # LLaMA-Factory's max_samples keeps the first N rows, so a short smoke run must still see images.
-    prepare(mixed_groups(30), tmp_path / "a", seed=7, fetch_image=FakeImages())
-    prepare(mixed_groups(30), tmp_path / "b", seed=7, fetch_image=FakeImages())
+    prepare_train_only(mixed_groups(30), tmp_path / "a", seed=7, fetch_image=FakeImages())
+    prepare_train_only(mixed_groups(30), tmp_path / "b", seed=7, fetch_image=FakeImages())
 
     first_groups = {m["group"] for m in read_jsonl(tmp_path / "a" / "mmqa_train.meta.jsonl")[:12]}
     assert first_groups == {"A", "B", "AB"}

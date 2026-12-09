@@ -1,28 +1,24 @@
-"""Document-level train/val/test split.
+"""Document-level train/val split.
 
-The same document appears in several QA rows (and in groups A, B and AB), so we split
-document ids, not rows: every row of a document lands in the same split.
+The QA team splits the `*_final` configs into train / test / held_out, with no test document in
+train. We hold out a share of the train documents as val (for picking checkpoints), splitting
+document ids rather than rows so every row of a document lands on the same side.
 """
 
 import random
 
-# Split name -> relative size. Order matters: ids are dealt out in this order.
-RATIOS = {"train": 8, "val": 1, "test": 1}
-SPLITS = tuple(RATIOS)
+# Our output splits: train and val come from the team's train, test and held_out as given.
+# held_out is good QA on the test documents; the team says not to train on it.
+SPLITS = ("train", "val", "test", "held_out")
+TEAM_SPLITS = ("train", "test", "held_out")
+VAL_FRACTION = 0.1
 
 
-def assign_splits(doc_ids, seed: int) -> dict:
-    """Map each unique doc_id to a split name in the RATIOS proportions.
+def val_docs(doc_ids, seed: int, fraction: float = VAL_FRACTION) -> set:
+    """The doc_ids (out of the team's train documents) that go to val.
 
     The result depends only on the set of ids and the seed, not on row order.
-    The last split takes whatever rounding leaves over.
     """
     ids = sorted(set(doc_ids))
     random.Random(seed).shuffle(ids)
-    total = sum(RATIOS.values())
-    split_of, start = {}, 0
-    for i, (split, ratio) in enumerate(RATIOS.items()):
-        end = len(ids) if i == len(RATIOS) - 1 else start + round(len(ids) * ratio / total)
-        split_of.update((doc_id, split) for doc_id in ids[start:end])
-        start = end
-    return split_of
+    return set(ids[: round(len(ids) * fraction)])

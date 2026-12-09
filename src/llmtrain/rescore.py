@@ -38,7 +38,7 @@ def rescore_all(meta: Path, tag: str, embed=None, runs_dir: Path = RUNS_DIR) -> 
         out_dir = run / f"rescore-{tag}"
         out_dir.mkdir(exist_ok=True)
         if all(r.get("id") is None for r in rows):
-            split = meta.name.split("_")[1].split(".")[0]  # mmqa_test.meta.jsonl -> test
+            split = meta.name.removeprefix("mmqa_").removesuffix(".meta.jsonl")  # mmqa_held_out.meta.jsonl -> held_out
             predictions = out_dir / "generated_predictions.jsonl"
             with open(predictions, "w", encoding="utf-8") as f:
                 for i, r in enumerate(rows):
