@@ -52,7 +52,7 @@ source .venv/bin/activate         # 之後的 python -m llmtrain.run ... 都在�
 - 腳本最後會印出 GPU、torch 版本、`torch.cuda.is_available()`，並跑一次測試。
 - **不要用 `uv sync` 或 `uv run`：** 它們會照 PyPI 重新解析 torch，可能換掉對應 CUDA 的版本。進入 `.venv` 後直接用 `python`。
 - 要加裝套件時用 `uv pip install --torch-backend auto <套件>`，torch 才不會被換掉。
-- **有好幾張 GPU、和別人共用的機器，一定要先設定 `export CUDA_VISIBLE_DEVICES=<空的那張>`。** LLaMA-Factory 看到不只一張 GPU 時，會自動用 torchrun 在每一張上都開一個訓練程序（DDP），會用到別人正在用的卡，或是不支援 bf16 的舊卡（例如 RTX 2080 Ti）。用 `nvidia-smi` 找記憶體用量接近 0 的那張。**同時要設 `export CUDA_DEVICE_ORDER=PCI_BUS_ID`：** CUDA 預設把最快的卡排成 0 號，和 `nvidia-smi` 的編號不同（cuda3 上 `nvidia-smi` 的 0 號是 3090，torch 的 0 號卻是 4090），不設的話 `CUDA_VISIBLE_DEVICES` 會選到別張卡。
+- **有好幾張 GPU、和別人共用的機器，一定要先設定 `export CUDA_VISIBLE_DEVICES=<空的那張>`。** LLaMA-Factory 看到不只一張 GPU 時，會自動用 torchrun 在每一張上都開一個訓練程序（DDP），會用到別人正在用的卡，或是不支援 bf16 的舊卡（例如 RTX 2080 Ti）。用 `nvidia-smi` 找記憶體用量接近 0 的那張。**同時要設 `export CUDA_DEVICE_ORDER=PCI_BUS_ID`：** CUDA 預設把最快的卡排成 0 號，和 `nvidia-smi` 的編號不同（cuda3 上 `nvidia-smi` 的 0 號是 3090，torch 的 0 號卻是 4090），不設的話 `CUDA_VISIBLE_DEVICES` 會選到別張卡。機器上有 RTX 40 系列的卡（cuda3 有 4090）時，accelerate 會檢查整台機器的卡而不是只看你選的那張，沒設 `export NCCL_P2P_DISABLE=1 NCCL_IB_DISABLE=1` 就會在開始前報 `NotImplementedError: Using RTX 4000 series ...`；單卡訓練不需要卡和卡之間的通訊，設了沒有影響。
 - **CUDA 版本：** 驅動 550 以上可用 `auto`（uv 依驅動自動挑）或 `cu126`、`cu128`。驅動只支援到 CUDA 12.2（例如 535 版）時，`auto` 不一定挑得到合適的版本：挑到 `cu121` 就是 torch 2.5.1，而 transformers 5.x 在 torch 2.6 以下不讓 `torch.load` 執行（CVE-2025-32434），`--resume` 接續訓練會失敗。所以這種驅動用 `cu124`（torch 2.6，和國網相同，靠 CUDA 12 的小版本相容性執行）。腳本會檢查 torch 版本，低於 2.6 就停下並提示。
 - 沒有 Slurm 的機器，後面所有 `sbatch swork.sh <指令>` 都直接執行 `<指令>`；跑很久的工作用 `nohup <指令> > logs/<名稱>.log 2>&1 &` 放到背景，或在 `tmux` 裡執行，斷線也不會停。
 
@@ -311,6 +311,7 @@ python -m llmtrain.run export configs/export_gemma4_31b.yaml --adapter runs/gemm
 
 ```bash
 export CUDA_DEVICE_ORDER=PCI_BUS_ID   # 編號和 nvidia-smi 一致
+export NCCL_P2P_DISABLE=1 NCCL_IB_DISABLE=1   # 機器上有 RTX 40 系列時 accelerate 要求
 export CUDA_VISIBLE_DEVICES=0      # 只用一張空的 24 GB GPU，見步驟 1「用 uv 安裝」
 python -m llmtrain.run train configs/train_gemma4_31b_qlora.yaml --data data/mmqa --profile small   max_steps=20 eval_strategy=\"no\" save_strategy=\"no\" eval_on_start=false load_best_model_at_end=false   skip_memory_metrics=false report_to=none
 ```
