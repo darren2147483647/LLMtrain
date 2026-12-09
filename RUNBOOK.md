@@ -52,6 +52,8 @@ source .venv/bin/activate         # 之後的 python -m llmtrain.run ... 都在�
 - 腳本最後會印出 GPU、torch 版本、`torch.cuda.is_available()`，並跑一次測試。
 - **不要用 `uv sync` 或 `uv run`：** 它們會照 PyPI 重新解析 torch，可能換掉對應 CUDA 的版本。進入 `.venv` 後直接用 `python`。
 - 要加裝套件時用 `uv pip install --torch-backend auto <套件>`，torch 才不會被換掉。
+- **有好幾張 GPU、和別人共用的機器，一定要先設定 `export CUDA_VISIBLE_DEVICES=<空的那張>`。** LLaMA-Factory 看到不只一張 GPU 時，會自動用 torchrun 在每一張上都開一個訓練程序（DDP），會用到別人正在用的卡，或是不支援 bf16 的舊卡（例如 RTX 2080 Ti）。用 `nvidia-smi` 找記憶體用量接近 0 的那張。
+- 驅動只支援到 CUDA 12.2（例如 535 版）時，用 `bash scripts/setup_uv.sh cu124`，和國網一樣是 torch 2.6，靠 CUDA 12 的小版本相容性執行；腳本最後如果顯示 `available: False`，改用 `cu121`。
 - 沒有 Slurm 的機器，後面所有 `sbatch swork.sh <指令>` 都直接執行 `<指令>`；跑很久的工作用 `nohup <指令> > logs/<名稱>.log 2>&1 &` 放到背景，或在 `tmux` 裡執行，斷線也不會停。
 
 ### 從舊版升級（2026-11-28 之前裝過的環境）
@@ -283,25 +285,29 @@ python -m llmtrain.run export configs/export_gemma4_e4b.yaml --adapter runs/gemm
 
 ## 換成更大的模型（Gemma 4 31B）
 
-`configs/train_gemma4_31b_qlora.yaml` 和 `configs/predict_gemma4_31b.yaml` 和 E4B 的設定只差模型（`google/gemma-4-31B-it`）和範本（`gemma4`）。資料、prompt、訓練排程都相同，所以結果可以直接和 E4B 比較。
+`configs/train_gemma4_31b_qlora.yaml` 和 `configs/predict_gemma4_31b.yaml` 和 E4B 的設定只差模型（`google/gemma-4-31B-it`）、範本（`gemma4`）和評估 batch（1）。資料、prompt、訓練排程都相同，所以結果可以直接和 E4B 比較。
 
-**粗估需求（還沒實測）：**
+**在一張 24 GB 的 GPU 上（例如 RTX 3090、A5000）：** 以下是從模型的 config 算出來的估計，還沒實測。
 
-| | E4B | 31B |
-|---|---|---|
-| 下載的權重（bf16） | 約 16 GB | 約 62 GB |
-| 4-bit 載入後 | 約 6 GB | 約 19 GB（embedding 和視覺模型維持 bf16） |
-| batch 1、cutoff_len 4096 的訓練 | 第一輪在 H100 上用不到一半 | 約 30 GB |
-| 每步的計算量 | 1 | 約 6～8 倍 |
+| 項目 | 約略大小 |
+|---|---|
+| 60 層的線性層，4-bit | 約 15 GB |
+| embedding（262,144 × 5,376，維持 bf16） | 約 2.8 GB |
+| 視覺模型（維持 bf16） | 約 0.8 GB |
+| LoRA（rank 16，約 1.2 億個參數）的權重、梯度、AdamW 狀態，fp32 | 約 2 GB |
+| **合計（還沒算 activation）** | **約 21 GB** |
 
-**先試 20 步：** 看放不放得下、每步幾秒，再決定 batch 和要不要跑完整訓練：
+剩下約 3 GB 給 activation，batch 只能 1。這份資料的文字最長約 950 token，加上圖片約 1,000～2,000 token，應該勉強放得下，最長的幾題可能會 OOM。所以：
 
 ```bash
-python -m llmtrain.run train configs/train_gemma4_31b_qlora.yaml --data data/mmqa   max_steps=20 eval_strategy=\"no\" save_strategy=\"no\" eval_on_start=false load_best_model_at_end=false   skip_memory_metrics=false report_to=none
+export CUDA_VISIBLE_DEVICES=0      # 只用一張空的 24 GB GPU，見步驟 1「用 uv 安裝」
+python -m llmtrain.run train configs/train_gemma4_31b_qlora.yaml --data data/mmqa --profile small   max_steps=20 eval_strategy=\"no\" save_strategy=\"no\" eval_on_start=false load_best_model_at_end=false   skip_memory_metrics=false report_to=none
 ```
 
-跑完看 run 資料夾的 `train_results.json`（`train_runtime` ÷ 20 就是每步秒數）和 `nvidia-smi` 的記憶體最高值。第一輪 E4B 在 H100 上每步（8 題）約 4.8 秒，完整訓練 2,382 步。
+- 放得下：拿掉 `max_steps` 之後的參數，用 `--profile small` 正式訓練；`sweep` 也加 `--profile small`。
+- OOM：依序試 `image_max_pixels=262144`、`lora_rank=8`、`cutoff_len=2048`。還是不行，就要用多張 GPU 的 FSDP + QLoRA（LLaMA-Factory 的 `examples/extras/fsdp_qlora`，把 4-bit 權重分散到 2～3 張卡），`llmtrain.run` 目前還不支援，要另外加。
+- 速度：計算量約是 E4B 的 6～8 倍，3090 又比 H100 慢很多，完整訓練可能要好幾天。
 
-`google/gemma-4-26B-A4B-it`（MoE，每個 token 只用約 4B 參數，速度接近 E4B）也用 `template: gemma4`，但 bitsandbytes 只量化一般的線性層；如果 transformers 把它的 experts 存成合併的大矩陣，這部分不會被量化，記憶體會遠超過 4-bit 的估計，要實測才知道。
+**Gemma 4 26B-A4B 不行：** transformers 5.5 把它的 128 個 experts 存成合併的 3D 參數（`Gemma4TextExperts.gate_up_proj` / `down_proj`，不是 `nn.Linear`）。bitsandbytes 只量化 `nn.Linear`，所以這部分約 228 億個參數維持 bf16，約 46 GB，一張 24 GB 放不下；LoRA 的 `lora_target: all` 也碰不到 experts。
 
 **Gemma 4 12B 目前不能用。** 它的模型類型是 `gemma4_unified`，transformers 要到 main 分支才有，而 LLaMA-Factory 只允許到 transformers 5.8.0。

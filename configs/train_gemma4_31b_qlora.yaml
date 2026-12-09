@@ -1,8 +1,8 @@
 # Gemma 4 31B (dense) QLoRA SFT on all of A / B / AB: same data, prompts and schedule as the E4B
-# config, only the model block differs. Check that it fits first (RUNBOOK, "換成 Gemma 4 31B"):
-#   python -m llmtrain.run train configs/train_gemma4_31b_qlora.yaml --data data/mmqa max_steps=20 ...
-# 4-bit weights are ~19 GB (the embedding and the vision tower stay bf16); batch 1 at
-# cutoff_len 4096 is expected to need roughly 30 GB in all. Measure before raising the batch.
+# config; only the model block and the eval batch differ. Sized for one 24 GB GPU (RUNBOOK,
+# "換成更大的模型"): the 4-bit model with its bf16 embedding and vision tower, plus the fp32 LoRA
+# weights and optimizer, take ~21 GB, which leaves ~3 GB for activations at batch 1. Try 20 steps
+# first; use --profile small (batch 1, eval batch 1, sweep batch 1) on a 24 GB GPU.
 
 ### model
 model_name_or_path: google/gemma-4-31B-it
@@ -42,7 +42,7 @@ save_steps: 0.1
 eval_strategy: steps
 eval_steps: 0.1
 eval_on_start: true  # eval_loss at step 0, the untrained model: the start of the curve
-per_device_eval_batch_size: 8
+per_device_eval_batch_size: 1  # 8 does not fit next to a 31B model on 24 GB
 load_best_model_at_end: true
 metric_for_best_model: eval_loss
 greater_is_better: false

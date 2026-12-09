@@ -581,3 +581,27 @@ adapter：`runs/gemma-4-E4B-it-20261129-173830/checkpoint-2382`（epoch 3 結束
 - 移除 2026-12-08 加的 `llmtrain.hwcheck`（評估小機器算力用的，工作站夠大就不需要了；程式在 commit `76db559` 可以找回）。
 
 **驗證：** 本機 83 個測試通過、2 個略過。`setup_uv.sh` 只檢查過語法，還沒在工作站上跑。
+
+## 2026-12-09（續）：實驗室工作站 cuda3 能跑多大的模型
+
+**cuda3 的 GPU（`nvidia-smi`）：** 驅動 535.171.04（CUDA 12.2），8 張卡，和其他人共用。
+
+| GPU | 型號 | VRAM | 當時的使用情況 |
+|---|---|---|---|
+| 0、1 | RTX 3090 | 24 GB | 空 |
+| 2、3 | RTX 2080 Ti | 11 GB | 別人在用；不支援 bf16 |
+| 4 | RTX 4090 | 24 GB | 別人用了 19.9 GB |
+| 5、6 | RTX A5000 | 24 GB | 別人在用 |
+| 7 | RTX A5000 | 24 GB | 空 |
+
+使用者說這台沒有執行時間限制，不需要測效能，只要放得下就好，想用最大的 Gemma 4。
+
+**評估（從模型的 config.json 和 transformers 5.5 的原始碼）：**
+- **31B（dense，60 層，hidden 5,376，vocab 262,144）：** 4-bit 線性層約 15 GB、bf16 embedding 約 2.8 GB、視覺模型約 0.8 GB、fp32 LoRA 和 AdamW 約 2 GB，合計約 21 GB；24 GB 的卡剩約 3 GB 給 activation，batch 1 勉強可能放得下，要實測。
+- **26B-A4B（MoE）：** `Gemma4TextExperts` 把 experts 存成 3D 的 `nn.Parameter`，bitsandbytes 只量化 `nn.Linear`，所以約 228 億個 expert 參數維持 bf16（約 46 GB），一張 24 GB 放不下，LoRA 也碰不到 experts。不採用。
+- 單機訓練時 LLaMA-Factory 把 4-bit 模型固定放在一張卡上（`quantization_device_map=auto` 只能推論用）；要跨卡只能用 FSDP + QLoRA，目前還沒支援。
+- LLaMA-Factory 看到多張 GPU 會自動用 torchrun 開 DDP（`launcher.py`），共用機器上一定要設 `CUDA_VISIBLE_DEVICES`。
+
+**改動：** 31B 設定檔的評估 batch 改 1；RUNBOOK 的 31B 一節改成 24 GB 的估計和 20 步試跑；uv 安裝一節加上 `CUDA_VISIBLE_DEVICES` 和 CUDA 12.2 驅動用 `cu124` 的說明。
+
+**封存：** 使用者說國網的工具之後還會用到。`scheck.sh`、`swork.sh` 等都沒有刪。上一次移除的 `llmtrain.hwcheck` 和本地 gpt-oss 裁判，用 tag `archive/before-uv-workstation`（commit `76db559`）封存。
