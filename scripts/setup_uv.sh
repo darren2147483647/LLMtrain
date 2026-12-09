@@ -31,7 +31,7 @@ for i in range(torch.cuda.device_count()):
 if not torch.cuda.is_available():
     raise SystemExit("torch cannot see the GPU: try another backend, e.g. bash scripts/setup_uv.sh cu126")
 # transformers 5.x refuses torch.load below torch 2.6 (CVE-2025-32434), and --resume loads the
-# optimizer and RNG state with torch.load. A CUDA 12.2 driver makes `auto` pick cu121 (torch 2.5.1).
+# optimizer and RNG state with torch.load. With a CUDA 12.2 driver `auto` may pick cu121 (torch 2.5.1).
 major, minor = (int(x) for x in torch.__version__.split(".")[:2])
 if (major, minor) < (2, 6):
     raise SystemExit(f"torch {torch.__version__} is older than 2.6: rm -rf .venv && bash scripts/setup_uv.sh cu124")
