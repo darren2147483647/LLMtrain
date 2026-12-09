@@ -168,3 +168,24 @@ def test_sweep_command_line_batch_and_profile(monkeypatch):
     assert seen["args"][5:] == (None, "large")  # batch, profile: the batch comes from the profile
     run.main(base + ["--profile", "small", "--batch", "4"])
     assert seen["args"][5:] == (4, "small")
+
+
+def test_llamafactory_logs_wall_clock_time_next_to_the_command_even_when_it_fails(tmp_path, monkeypatch):
+    clock = iter([100.0, 100.0 + 2 * 3600 + 5 * 60 + 7, 0.0, 61.0])
+    monkeypatch.setattr(run.time, "monotonic", lambda: next(clock))
+    outcomes = iter([None, run.subprocess.CalledProcessError(1, "llamafactory-cli")])
+
+    def fake_run(args, check):
+        outcome = next(outcomes)
+        if outcome is not None:
+            raise outcome
+
+    monkeypatch.setattr(run.subprocess, "run", fake_run)
+    run._llamafactory("train", CONFIG, {}, [], tmp_path)
+    with pytest.raises(run.subprocess.CalledProcessError):
+        run._llamafactory("train", CONFIG, {}, [], tmp_path)
+
+    lines = (tmp_path / "commands.txt").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 4
+    assert lines[1].endswith("done after 2h05m07s")
+    assert lines[3].endswith("failed after 0h01m01s")

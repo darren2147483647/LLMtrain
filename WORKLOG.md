@@ -632,3 +632,8 @@ adapter：`runs/gemma-4-E4B-it-20261129-173830/checkpoint-2382`（epoch 3 結束
 - 測試：補上 test / held_out 照原樣保留、文件洩漏時停下、未知切分名稱報錯。
 
 **注意：** 團隊註明 test 還在人工檢查、可能會改。held_out 不能訓練。之前的結果（舊資料、8/1/1 切分）和之後的不能直接比較。
+
+**資料產生結果（cuda3）：** train 8,784 / val 957 / test 734 / held_out 1,000 筆（文件 1,571 / 175 / 300 / 296），圖片失敗 0；文字 token 最長 943。test 的題型分布和 train 不同（QA 團隊篩選過），比較模型時要看各題型的分數。
+
+**使用者決定：** 跳過 20 步試跑，直接開始 31B 的完整訓練（學長確認 30B + QLoRA 在 24 GB 上可行）。`llmtrain.run` 在每個 LLaMA-Factory 指令結束後，把整段花費的時間（成功或失敗）寫在該 run 資料夾的 `commands.txt`，訓練、預測和 sweep 都有。
+

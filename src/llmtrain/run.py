@@ -39,6 +39,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -74,7 +75,24 @@ def _llamafactory(command: str, config: Path, overrides: dict, extra: list[str],
     with open(record_dir / "commands.txt", "a", encoding="utf-8") as f:
         f.write(f"{datetime.now().isoformat(timespec='seconds')}  {shlex.join(args)}\n")
     print(shlex.join(args), flush=True)
-    subprocess.run(args, check=True)
+    # Wall-clock time of the whole command (model loading, training, evaluation, saving), logged
+    # next to the command whether it succeeds or fails. Trainer's train_runtime covers less.
+    start = time.monotonic()
+    status = "failed"
+    try:
+        subprocess.run(args, check=True)
+        status = "done"
+    finally:
+        elapsed = _duration(time.monotonic() - start)
+        with open(record_dir / "commands.txt", "a", encoding="utf-8") as f:
+            f.write(f"{datetime.now().isoformat(timespec='seconds')}  {status} after {elapsed}\n")
+        print(f"{command} {status} after {elapsed}", flush=True)
+
+
+def _duration(seconds: float) -> str:
+    minutes, secs = divmod(round(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h{minutes:02d}m{secs:02d}s"
 
 
 def _record_inputs(run_dir: Path, config: Path, data: Path | None) -> None:
