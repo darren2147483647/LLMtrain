@@ -1,6 +1,7 @@
 """Launch LLaMA-Factory training, prediction and export with traceable run folders.
 
-    python -m llmtrain.run train   CONFIG --data DATA_DIR [--profile large|small] [--resume RUN_DIR] [key=value ...]
+    python -m llmtrain.run train   CONFIG --data DATA_DIR [--profile large|small] [--resume RUN_DIR] [--split-model]
+                                   [key=value ...]
     python -m llmtrain.run predict CONFIG --data DATA_DIR [--adapter RUN_DIR] [key=value ...]
     python -m llmtrain.run evalloss CONFIG --data DATA_DIR [--adapter RUN_DIR] [key=value ...]
     python -m llmtrain.run sweep   CONFIG --data DATA_DIR --run RUN_DIR [--profile large|small] [--split val]
@@ -69,9 +70,15 @@ def _timestamp() -> str:
     return datetime.now().strftime("%Y%m%d-%H%M%S")
 
 
-def _llamafactory(command: str, config: Path, overrides: dict, extra: list[str], record_dir: Path) -> None:
-    cli = shutil.which("llamafactory-cli") or "llamafactory-cli"  # which() also finds Windows .cmd shims
-    args = [cli, command, str(config), *(f"{k}={v}" for k, v in overrides.items()), *extra]
+def _llamafactory(command: str, config: Path, overrides: dict, extra: list[str], record_dir: Path,
+                  single_process: bool = False) -> None:
+    if single_process:
+        # Runs LLaMA-Factory's trainer (run_exp) directly: llamafactory-cli would start torchrun with
+        # one full model copy per visible GPU instead of one model split across them.
+        launcher = [sys.executable, "-m", "llamafactory.launcher"]
+    else:
+        launcher = [shutil.which("llamafactory-cli") or "llamafactory-cli", command]  # which() finds .cmd shims
+    args = [*launcher, str(config), *(f"{k}={v}" for k, v in overrides.items()), *extra]
     with open(record_dir / "commands.txt", "a", encoding="utf-8") as f:
         f.write(f"{datetime.now().isoformat(timespec='seconds')}  {shlex.join(args)}\n")
     print(shlex.join(args), flush=True)
@@ -131,7 +138,8 @@ def _data_source(data: Path) -> dict | None:
     return json.loads(manifest.read_text(encoding="utf-8")).get("source") if manifest.is_file() else None
 
 
-def train(config: Path, data: Path, resume: Path | None, extra: list[str], profile: str = "large") -> Path:
+def train(config: Path, data: Path, resume: Path | None, extra: list[str], profile: str = "large",
+          split_model: bool = False) -> Path:
     run_dir = resume or RUNS_DIR / f"{_model_tag(config)}-{_timestamp()}"
     if resume is not None and not resume.is_dir():
         raise SystemExit(f"--resume: {resume} is not a run folder")
@@ -145,7 +153,11 @@ def train(config: Path, data: Path, resume: Path | None, extra: list[str], profi
     if source:
         os.environ["WANDB_NOTES"] = f"data: {source.get('dataset')}@{source.get('revision')}"
     overrides = {**_data_overrides(run_dir, data), "run_name": run_dir.name, **PROFILES[profile]["train"]}
-    _llamafactory("train", config, overrides, extra, run_dir)
+    if split_model:
+        # The 4-bit model's layers spread over every visible GPU (naive model parallel: one GPU
+        # computes at a time), for a model plus activations too big for one card.
+        overrides["quantization_device_map"] = "auto"
+    _llamafactory("train", config, overrides, extra, run_dir, single_process=split_model)
     print(f"run folder: {run_dir}")
     return run_dir
 
@@ -309,6 +321,9 @@ def main(argv=None) -> None:
                                 "small: one example at a time, for a GPU of ~8 GB")
         if name == "train":
             p.add_argument("--resume", type=Path, help="existing run folder to continue")
+            p.add_argument("--split-model", action="store_true",
+                           help="one process, the 4-bit model split across every visible GPU "
+                                "(CUDA_VISIBLE_DEVICES), for a model too big for one card")
         if name in ("predict", "evalloss"):
             p.add_argument("--adapter", type=Path, help="training run folder (its best adapter) or a checkpoint-N in it")
         if name == "predict":
@@ -326,7 +341,7 @@ def main(argv=None) -> None:
         parser.error(f"unrecognized arguments: {' '.join(bad)} (overrides must be key=value)")
 
     if args.command == "train":
-        train(args.config, args.data, args.resume, extra, args.profile)
+        train(args.config, args.data, args.resume, extra, args.profile, split_model=args.split_model)
     elif args.command == "predict":
         predict(args.config, args.data, args.adapter, extra, args.no_semantic)
     elif args.command == "evalloss":

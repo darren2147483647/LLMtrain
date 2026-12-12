@@ -488,7 +488,13 @@ def get_train_args(args: dict[str, Any] | list[str] | None = None) -> _TRAIN_CLS
         ):
             raise ValueError("PPO only accepts wandb, tensorboard, or trackio logger.")
 
-    if not model_args.use_kt and training_args.parallel_mode == ParallelMode.NOT_DISTRIBUTED:
+    # llmtrain: one process may see several GPUs when quantization_device_map=auto splits a 4-bit model
+    # across them (naive model parallel, see llmtrain.run train --split-model).
+    if (
+        not model_args.use_kt
+        and model_args.quantization_device_map != "auto"
+        and training_args.parallel_mode == ParallelMode.NOT_DISTRIBUTED
+    ):
         raise ValueError("Please launch distributed training with `llamafactory-cli` or `torchrun`.")
 
     if training_args.deepspeed and training_args.parallel_mode != ParallelMode.DISTRIBUTED:
@@ -512,8 +518,17 @@ def get_train_args(args: dict[str, Any] | list[str] | None = None) -> _TRAIN_CLS
         if finetuning_args.compute_accuracy:
             raise ValueError("Cannot use `predict_with_generate` and `compute_accuracy` together.")
 
-    if training_args.do_train and model_args.quantization_device_map == "auto":
-        raise ValueError("Cannot use device map for quantized models in training.")
+    # llmtrain: allowed in a single process (the model is split across its GPUs, and Trainer then
+    # skips DataParallel); a device map per process still cannot be combined with torchrun/DDP.
+    if (
+        training_args.do_train
+        and model_args.quantization_device_map == "auto"
+        and training_args.parallel_mode == ParallelMode.DISTRIBUTED
+    ):
+        raise ValueError(
+            "Cannot use device map for quantized models in distributed training; "
+            "train in one process with `python -m llamafactory.launcher CONFIG`."
+        )
 
     if finetuning_args.pissa_init and is_deepspeed_zero3_enabled():
         raise ValueError("Please use scripts/pissa_init.py to initialize PiSSA in DeepSpeed ZeRO-3.")
@@ -670,7 +685,8 @@ def get_train_args(args: dict[str, Any] | list[str] | None = None) -> _TRAIN_CLS
         model_args.compute_dtype = torch.float16
 
     data_args.packing = data_args.packing if data_args.packing is not None else finetuning_args.stage == "pt"
-    model_args.device_map = {"": get_current_device()}
+    # llmtrain: quantization_device_map=auto spreads the layers over every visible GPU.
+    model_args.device_map = "auto" if model_args.quantization_device_map == "auto" else {"": get_current_device()}
     model_args.model_max_length = data_args.cutoff_len
     model_args.block_diag_attn = data_args.neat_packing
 

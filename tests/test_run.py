@@ -40,7 +40,7 @@ def test_train_names_the_wandb_run_after_its_folder_and_keeps_wandb_files_there(
     monkeypatch.delenv("WANDB_PROJECT", raising=False)
     monkeypatch.delenv("WANDB_DIR", raising=False)
     calls = []
-    monkeypatch.setattr(run, "_llamafactory", lambda c, cfg, overrides, e, d: calls.append(overrides))
+    monkeypatch.setattr(run, "_llamafactory", lambda c, cfg, overrides, e, d, **kw: calls.append(overrides))
 
     run_dir = run.train(CONFIG, tmp_path / "data", None, [])
 
@@ -51,7 +51,7 @@ def test_train_names_the_wandb_run_after_its_folder_and_keeps_wandb_files_there(
 def test_train_records_the_dataset_revision_in_the_wandb_notes(tmp_path, monkeypatch):
     monkeypatch.setattr(run, "RUNS_DIR", tmp_path / "runs")
     monkeypatch.delenv("WANDB_NOTES", raising=False)
-    monkeypatch.setattr(run, "_llamafactory", lambda *a: None)
+    monkeypatch.setattr(run, "_llamafactory", lambda *a, **kw: None)
     data = tmp_path / "data"
     data.mkdir()
     (data / "manifest.json").write_text(json.dumps({"source": {"dataset": "u/qa", "revision": "2444b4d"}}), encoding="utf-8")
@@ -64,7 +64,7 @@ def test_train_records_the_dataset_revision_in_the_wandb_notes(tmp_path, monkeyp
 def test_evalloss_does_not_report_to_wandb(tmp_path, monkeypatch):
     monkeypatch.setattr(run, "RUNS_DIR", tmp_path)
     calls = []
-    monkeypatch.setattr(run, "_llamafactory", lambda c, cfg, overrides, e, d: calls.append(overrides))
+    monkeypatch.setattr(run, "_llamafactory", lambda c, cfg, overrides, e, d, **kw: calls.append(overrides))
     run.evalloss(CONFIG, tmp_path / "data", None, [])
     assert calls[0]["report_to"] == "none"
 
@@ -72,7 +72,7 @@ def test_evalloss_does_not_report_to_wandb(tmp_path, monkeypatch):
 def test_evalloss_without_an_adapter_measures_the_untrained_model(tmp_path, monkeypatch):
     monkeypatch.setattr(run, "RUNS_DIR", tmp_path)
     calls = []
-    monkeypatch.setattr(run, "_llamafactory", lambda c, cfg, overrides, e, d: calls.append(overrides))
+    monkeypatch.setattr(run, "_llamafactory", lambda c, cfg, overrides, e, d, **kw: calls.append(overrides))
     out = run.evalloss(CONFIG, tmp_path / "data", None, [])
     assert "adapter_name_or_path" not in calls[0]
     assert out.name.startswith("evalloss-gemma-4-E4B-it-base-")
@@ -125,7 +125,7 @@ def test_plot_sweep_draws_metrics_and_losses(tmp_path):
 def test_small_profile_trains_one_example_at_a_time_and_key_value_arguments_still_win(tmp_path, monkeypatch):
     monkeypatch.setattr(run, "RUNS_DIR", tmp_path)
     calls = []
-    monkeypatch.setattr(run, "_llamafactory", lambda c, cfg, overrides, extra, d: calls.append((overrides, extra)))
+    monkeypatch.setattr(run, "_llamafactory", lambda c, cfg, overrides, extra, d, **kw: calls.append((overrides, extra)))
 
     run.train(CONFIG, tmp_path / "data", None, [], profile="large")
     run.train(CONFIG, tmp_path / "data", None, ["learning_rate=5e-5"], profile="small")
@@ -189,3 +189,39 @@ def test_llamafactory_logs_wall_clock_time_next_to_the_command_even_when_it_fail
     assert len(lines) == 4
     assert lines[1].endswith("done after 2h05m07s")
     assert lines[3].endswith("failed after 0h01m01s")
+
+
+def test_split_model_trains_in_one_process_with_the_4bit_model_spread_over_the_visible_gpus(tmp_path, monkeypatch):
+    monkeypatch.setattr(run, "RUNS_DIR", tmp_path)
+    calls = []
+    monkeypatch.setattr(run, "_llamafactory",
+                        lambda c, cfg, overrides, e, d, **kw: calls.append((overrides, kw)))
+
+    run.train(CONFIG, tmp_path / "data", None, [])
+    run.train(CONFIG, tmp_path / "data", None, [], split_model=True)
+
+    (plain, plain_kw), (split, split_kw) = calls
+    assert "quantization_device_map" not in plain and not plain_kw.get("single_process")
+    assert split["quantization_device_map"] == "auto" and split_kw["single_process"] is True
+
+
+def test_llamafactory_single_process_runs_the_trainer_directly_instead_of_llamafactory_cli(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(run.subprocess, "run", lambda args, check: seen.append(args))
+
+    run._llamafactory("train", CONFIG, {"quantization_device_map": "auto"}, ["x=1"], tmp_path, single_process=True)
+
+    # llamafactory-cli would start torchrun (one model copy per GPU) as soon as it sees two GPUs
+    assert seen == [[run.sys.executable, "-m", "llamafactory.launcher", str(CONFIG),
+                     "quantization_device_map=auto", "x=1"]]
+
+
+def test_train_command_line_split_model(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(run, "train", lambda *a, **kw: seen.update(args=a, kw=kw))
+    base = ["train", str(CONFIG), "--data", "d"]
+
+    run.main(base)
+    assert not seen["kw"].get("split_model")
+    run.main(base + ["--split-model"])
+    assert seen["kw"]["split_model"] is True

@@ -170,6 +170,14 @@ python -m llmtrain.run train configs/train_gemma4_31b_qlora.yaml --data data/mmq
 python -m llmtrain.run sweep configs/predict_gemma4_31b.yaml --data data/mmqa --run runs/<run> --profile small
 ```
 
+**`--split-model`：一張卡放不下時，把模型切到幾張卡上。** 31B 在一張 24 GB 的卡上，光 4-bit 權重就佔約 17 GB，剩下的空間不夠放長題目的 logits（詞表 262k，每個 token 的 fp32 logits 佔 1 MiB），`small` 也會 OOM。`--split-model` 讓單一 process 把模型的層平均分到 `CUDA_VISIBLE_DEVICES` 的每張卡上（每張卡輪流算，所以不會比一張卡快）。沒有它的話，`llamafactory-cli` 看到兩張卡就會啟動 torchrun，每張卡各放一份完整模型，反而更放不下。
+
+```bash
+export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0,1   # 兩張空的卡
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+python -m llmtrain.run train configs/train_gemma4_31b_qlora.yaml --data data/mmqa --profile small --split-model
+```
+
 命令列上另外寫的 `key=value`、`--batch` 優先於 profile。8 GB 左右的 GPU 仍可能放不下，這時再照下面「VRAM 不夠時」調低 `image_max_pixels`、`cutoff_len`。`small` 只改 batch，不改資料和模型，所以結果仍可和 `large` 比較，只是 batch 大小不同。
 
 **用 W&B 監控：** 設定檔是 `report_to: wandb`，loss、學習率和 GPU 使用率、記憶體、功耗都會即時傳到 W&B，可以從網頁看訓練有沒有讓 GPU 滿載。第一次使用前，在登入節點上做一次：
