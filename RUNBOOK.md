@@ -172,9 +172,10 @@ python -m llmtrain.run sweep configs/predict_gemma4_31b.yaml --data data/mmqa --
 
 **`--split-model`：一張卡放不下時，把模型切到幾張卡上。** 31B 在一張 24 GB 的卡上，光 4-bit 權重就佔約 17 GB，剩下的空間不夠放長題目的 logits（詞表 262k，每個 token 的 fp32 logits 佔 1 MiB），`small` 也會 OOM。`--split-model` 讓單一 process 把模型的層平均分到 `CUDA_VISIBLE_DEVICES` 的每張卡上（每張卡輪流算，所以不會比一張卡快）。沒有它的話，`llamafactory-cli` 看到兩張卡就會啟動 torchrun，每張卡各放一份完整模型，反而更放不下。
 
+在沒有排程器的實驗室工作站（cuda3）上，先用 `nvidia-smi` 找空的卡，再從 repo 根目錄用 `.` 載入 `scripts/cuda3_env.sh`（啟用 .venv、設定 GPU 與各項環境變數）：
+
 ```bash
-export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0,1   # 兩張空的卡
-export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+GPUS=0,1 . scripts/cuda3_env.sh   # 兩張空的卡；印出的 CUDA_VISIBLE_DEVICES 要確認
 python -m llmtrain.run train configs/train_gemma4_31b_qlora.yaml --data data/mmqa --profile small --split-model
 ```
 
